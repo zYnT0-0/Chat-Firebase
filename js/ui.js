@@ -67,12 +67,34 @@ export function themeFab() {
 }
 
 /* ---------- Avatar ---------- */
-function hue(name) { let x = 0; for (const c of String(name)) x = (x * 31 + c.charCodeAt(0)) % 360; return x; }
-export function avatar(name, { size = "", online } = {}) {
+export function hue(name) { let x = 0; for (const c of String(name)) x = (x * 31 + c.charCodeAt(0)) % 360; return x; }
+const PHOTO_RE = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
+export function avatar(name, { size = "", online, photo } = {}) {
   const hh = hue(name || "?");
-  const el = h("div", { class: ("avatar " + size).trim(), style: `background:linear-gradient(135deg,hsl(${hh} 65% 52%),hsl(${(hh + 40) % 360} 65% 42%))` }, (name || "?")[0]);
+  const ok = typeof photo === "string" && PHOTO_RE.test(photo);
+  const el = h("div", { class: ("avatar " + size).trim(), style: `background:linear-gradient(135deg,hsl(${hh} 65% 52%),hsl(${(hh + 40) % 360} 65% 42%))` }, ok ? null : (name || "?")[0]);
+  if (ok) el.append(h("img", { src: photo, alt: "" }));
   if (online !== undefined) el.append(h("span", { class: "dot" + (online ? " on" : "") }));
   return el;
+}
+
+// recorta no centro e reduz para um JPEG quadrado pequeno (data URL)
+export function resizeImage(file, size = 128) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\//.test(file.type)) return reject(new Error("Escolha um arquivo de imagem."));
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const s = Math.min(img.width, img.height), c = document.createElement("canvas");
+      c.width = c.height = size;
+      c.getContext("2d").drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+      URL.revokeObjectURL(url);
+      let q = 0.85, d = c.toDataURL("image/jpeg", q);
+      while (d.length > 28000 && q > 0.3) { q -= 0.1; d = c.toDataURL("image/jpeg", q); }
+      resolve(d);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Imagem inválida.")); };
+    img.src = url;
+  });
 }
 
 /* ---------- Toast e confirmação ---------- */
