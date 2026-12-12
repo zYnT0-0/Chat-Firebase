@@ -34,7 +34,7 @@
 
 <script type="module">
 import { db, ref, update, remove, onValue, query, limitToLast, serverTimestamp, get, loadSession, guardSession } from "./js/firebase.js";
-import { h, hydrateIcons, avatar, toggleTheme, toast, confirmDialog, timeHM, dayLabel } from "./js/ui.js";
+import { h, hydrateIcons, avatar, toggleTheme, applyThemeColors, toast, confirmDialog, timeHM, dayLabel } from "./js/ui.js";
 
 const $ = (id) => document.getElementById(id);
 hydrateIcons();
@@ -42,6 +42,7 @@ $("themeBtn").addEventListener("click", toggleTheme);
 
 const { user, profile } = await loadSession();
 guardSession(user.uid, profile);
+onValue(ref(db, `settings/${user.uid}/appearance`), (snap) => applyThemeColors(snap.val() || null));
 
 let isAdmin = false;
 try { isAdmin = (await get(ref(db, "admins/" + user.uid))).val() === true; } catch (e) {}

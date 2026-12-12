@@ -2,7 +2,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-app.js";
 import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-auth.js";
 import { getDatabase, ref, get, set, onValue, onDisconnect, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-database.js";
-
 export * from "https://www.gstatic.com/firebasejs/12.5.0/firebase-auth.js";
 export * from "https://www.gstatic.com/firebasejs/12.5.0/firebase-database.js";
 

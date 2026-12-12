@@ -43,6 +43,22 @@
         <button type="button" class="btn sm ghost" id="colorReset">Usar cor padrão</button>
       </div>
     </div>
+    <div class="preview-heading">Prévia do perfil</div>
+    <div class="profile-preview" id="profilePreview">
+      <div class="pc-banner" id="previewBanner"></div>
+      <div class="pc-body">
+        <div class="pc-top">
+          <div id="previewAvatar"></div>
+          <div class="pc-status" id="previewStatus" hidden></div>
+        </div>
+        <div class="pc-name" id="previewName"></div>
+        <div class="pc-sub" id="previewPresence">Prévia do seu perfil</div>
+        <div class="pc-box">
+          <div class="pc-h">Sobre mim</div>
+          <div class="pc-bio" id="previewBio"></div>
+        </div>
+      </div>
+    </div>
     <div class="form-msg" id="pmsg" role="alert"></div>
     <button class="btn primary" id="saveProfile">Salvar perfil</button>
   </div>
@@ -64,7 +80,7 @@
 <script type="module">
 import { auth, db, ref, onValue, update, loadSession, guardSession, logout, get, emailFor, authError,
          EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "./js/firebase.js";
-import { h, hydrateIcons, avatar, toggleTheme, dateTime, resizeImage } from "./js/ui.js";
+import { h, hydrateIcons, avatar, hue, toggleTheme, applyThemeColors, dateTime, resizeImage, renderMarkdown } from "./js/ui.js";
 
 const $ = (id) => document.getElementById(id);
 hydrateIcons();
@@ -73,6 +89,7 @@ $("logoutBtn").addEventListener("click", () => logout());
 
 const { user, profile } = await loadSession();
 guardSession(user.uid, profile);
+onValue(ref(db, `settings/${user.uid}/appearance`), (snap) => applyThemeColors(snap.val() || null));
 
 let isAdmin = false, online = false, p = profile, pf = {};
 try { isAdmin = (await get(ref(db, "admins/" + user.uid))).val() === true; } catch (e) {}
@@ -98,18 +115,41 @@ onValue(ref(db, "users/" + user.uid), (s) => { if (s.val()) { p = s.val(); rende
 let draftPhoto; // undefined = sem mudança, null = remover, texto = nova foto
 let filled = false;
 let draftColor; // undefined = sem mudança, null = cor padrão
-$("color").addEventListener("input", (e) => { draftColor = e.target.value; });
-$("colorReset").addEventListener("click", () => { draftColor = null; $("color").value = "#8b5cf6"; });
+$("color").addEventListener("input", (e) => { draftColor = e.target.value; renderEditorPreview(); });
+$("colorReset").addEventListener("click", () => { draftColor = null; $("color").value = "#8b5cf6"; renderEditorPreview(); });
 const pmsg = $("pmsg");
 const say2 = (t, ok = false) => { pmsg.textContent = t; pmsg.classList.toggle("ok", ok); };
+function previewBannerStyle(color, name) {
+  if (typeof color === "string" && /^#[0-9a-fA-F]{6}$/.test(color)) {
+    return `linear-gradient(135deg,${color},color-mix(in srgb,${color} 55%,#000))`;
+  }
+  const hh = hue(name || "?");
+  return `linear-gradient(135deg,hsl(${hh} 65% 45%),hsl(${(hh + 60) % 360} 65% 35%))`;
+}
 function renderPrev() {
   const ph = draftPhoto === undefined ? pf.photo : draftPhoto;
   $("photoPrev").replaceChildren(avatar(p.username, { size: "lg", photo: ph || undefined }));
+  renderEditorPreview();
 }
+function renderEditorPreview() {
+  const ph = draftPhoto === undefined ? pf.photo : draftPhoto;
+  const color = draftColor === undefined ? pf.color : draftColor;
+  $("previewBanner").style.background = previewBannerStyle(color, p.username);
+  $("previewAvatar").replaceChildren(avatar(p.username, { size: "lg", online, photo: ph || undefined }));
+  $("previewName").textContent = p.username;
+  const status = $("status").value.trim();
+  $("previewStatus").textContent = status;
+  $("previewStatus").hidden = !status;
+  $("previewPresence").textContent = online ? "Online" : "Offline";
+  const bio = $("bio").value.trim();
+  $("previewBio").innerHTML = bio ? renderMarkdown(bio) : "Sem bio.";
+}
+$("status").addEventListener("input", renderEditorPreview);
+$("bio").addEventListener("input", renderEditorPreview);
 onValue(ref(db, "profiles/" + user.uid), (s) => {
   pf = s.val() || {};
   if (!filled) { $("status").value = pf.status || ""; $("bio").value = pf.bio || ""; if (pf.color) $("color").value = pf.color; filled = true; }
-  renderPrev(); render();
+  renderPrev(); render(); renderEditorPreview();
 });
 $("photoBtn").addEventListener("click", () => $("photoFile").click());
 $("photoDel").addEventListener("click", () => { draftPhoto = null; renderPrev(); });
@@ -134,7 +174,7 @@ $("saveProfile").addEventListener("click", async () => {
   finally { $("saveProfile").disabled = false; }
 });
 
-onValue(ref(db, "status/" + user.uid), (s) => { online = !!s.val() && s.val().state === "online"; render(); });
+onValue(ref(db, "status/" + user.uid), (s) => { online = !!s.val() && s.val().state === "online"; render(); renderEditorPreview(); });
 
 const msg = $("msg");
 const say = (t, ok = false) => { msg.textContent = t; msg.classList.toggle("ok", ok); };

@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
 <title>Chat</title>
-<script>try{var t=localStorage.getItem("chat_theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script>try{var t=localStorage.getItem("chat_theme");if(t)document.documentElement.dataset.theme=t;var w=Number(localStorage.getItem("chat_sidebar_width"));if(w>=240&&w<=520)document.documentElement.style.setProperty("--sidebar-width",w+"px")}catch(e){}</script>
 <link rel="stylesheet" href="style.css" />
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -21,6 +21,7 @@
           <a href="profile.html"><span data-icon="user"></span>Meu perfil</a>
           <a href="admin.html" id="adminLink" hidden><span data-icon="shield"></span>Painel admin</a>
           <button id="themeBtn"><span data-icon="sun"></span>Alternar tema</button>
+          <button id="appearanceBtn"><span data-icon="palette"></span>Personalizar cores</button>
           <div class="sep"></div>
           <button class="danger" id="logoutBtn"><span data-icon="logout"></span>Sair</button>
         </div>
@@ -28,10 +29,11 @@
     </div>
     <div class="search">
       <span data-icon="search"></span>
-      <input class="input" id="search" placeholder="Buscar usuários..." autocomplete="off" />
+      <input class="input" id="search" placeholder="Buscar usuários..." autocomplete="off" maxlength="20" />
     </div>
     <div class="side-scroll" id="sideScroll"></div>
   </aside>
+  <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-label="Redimensionar barra lateral" aria-orientation="vertical" aria-valuemin="240" aria-valuemax="520" aria-valuenow="330" tabindex="0"></div>
   <div class="scrim" id="scrim"></div>
 
   <main class="main">
@@ -42,6 +44,7 @@
         <h2 id="roomTitle">Chat global</h2>
         <div class="subtitle" id="roomSub"></div>
       </div>
+      <button class="btn icon ghost" id="groupSettingsBtn" type="button" aria-label="Configurações do grupo" title="Configurações do grupo" data-icon="settings" hidden></button>
       <span class="conn" id="conn"><i></i><span>Conectando...</span></span>
     </header>
 
@@ -53,10 +56,18 @@
 
     <div class="composer">
       <div class="emoji-pop" id="emojiPop" hidden></div>
+      <div class="voice-panel" id="voicePanel" hidden>
+        <span class="voice-panel-text" id="voicePanelText">Gravação pronta</span>
+        <div class="voice-panel-actions">
+          <button class="btn sm ghost" id="voiceCancel" type="button">Descartar</button>
+          <button class="btn sm primary" id="voiceSend" type="button" hidden>Enviar áudio</button>
+        </div>
+      </div>
       <div class="composer-box">
         <button class="btn icon ghost" id="emojiBtn" type="button" aria-label="Emojis" data-icon="smile"></button>
         <textarea id="input" rows="1" maxlength="2000" placeholder="Escreva uma mensagem..." aria-label="Mensagem"></textarea>
         <span class="count" id="count"></span>
+        <button class="btn icon ghost voice-button" id="voiceBtn" type="button" aria-label="Gravar mensagem de voz" title="Gravar mensagem de voz" data-icon="mic"></button>
         <button class="btn icon primary" id="sendBtn" type="button" aria-label="Enviar" data-icon="send"></button>
       </div>
       <div class="composer-note"><span>Enter envia · Shift+Enter quebra linha · Markdown suportado</span></div>

@@ -22,6 +22,8 @@ export function h(tag, props, ...kids) {
 /* ---------- Ícones ---------- */
 const ICONS = {
   send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
@@ -42,6 +44,9 @@ const ICONS = {
   more: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
   down: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18h1.2a1.8 1.8 0 0 0 1.4-3c-.6-.7-.1-1.8.9-1.8H18a3 3 0 0 0 3-3c0-5-4-10.2-9-10.2Z"/><circle cx="7.5" cy="10" r="1"/><circle cx="10" cy="6.5" r="1"/><circle cx="15" cy="7.5" r="1"/><circle cx="17" cy="12" r="1"/>',
+  settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.3 1-1.4 2.4-1.6-.6a8 8 0 0 1-1.7 1l-.3 1.7h-2.8l-.3-1.7a8 8 0 0 1-1.7-1l-1.6.6-1.4-2.4 1.3-1a8 8 0 0 1 0-2l-1.3-1 1.4-2.4 1.6.6a8 8 0 0 1 1.7-1l.3-1.7h2.8l.3 1.7a8 8 0 0 1 1.7 1l1.6-.6 1.4 2.4-1.3 1a8 8 0 0 1 0 2Z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 export function iconEl(name) {
   const t = document.createElement("template");
@@ -56,10 +61,34 @@ export function hydrateIcons(root = document) {
   });
 }
 
-/* ---------- Tema ---------- */
+/* ---------- Tema e cores personalizadas ---------- */
+let customThemeColors = null;
+const SAFE_HEX = /^#[0-9a-fA-F]{6}$/;
+function safeColor(value, fallback) { return typeof value === "string" && SAFE_HEX.test(value) ? value : fallback; }
+function contrastInk(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255; return c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4);
+  });
+  return .2126 * channels[0] + .7152 * channels[1] + .0722 * channels[2] > .179 ? "#171821" : "#ffffff";
+}
+export function applyThemeColors(colors) {
+  customThemeColors = colors && typeof colors === "object" ? colors : null;
+  const theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  const defaults = { dark: { primary: "#5865f2", secondary: "#4752c4" }, light: { primary: "#5865f2", secondary: "#4752c4" } };
+  const selected = (customThemeColors && customThemeColors[theme]) || {};
+  const primary = safeColor(selected.primary, defaults[theme].primary);
+  const secondary = safeColor(selected.secondary, defaults[theme].secondary);
+  const root = document.documentElement;
+  root.style.setProperty("--accent", primary);
+  root.style.setProperty("--accent-2", secondary);
+  root.style.setProperty("--own", `linear-gradient(135deg, ${primary} 0%, ${secondary} 100%)`);
+  root.style.setProperty("--accent-ink", contrastInk(primary));
+}
 export function toggleTheme() {
   const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
   document.documentElement.dataset.theme = next;
+  applyThemeColors(customThemeColors);
   try { localStorage.setItem("chat_theme", next); } catch (e) { /* ignora */ }
 }
 export function themeFab() {
