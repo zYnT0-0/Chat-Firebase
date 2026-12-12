@@ -1,0 +1,133 @@
+// Utilidades de interface (sem dependências)
+export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+export function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (v === true) el.setAttribute(k, "");
+    else el.setAttribute(k, v);
+  }
+  const add = (c) => {
+    if (c == null || c === false) return;
+    if (Array.isArray(c)) c.forEach(add);
+    else el.append(c.nodeType ? c : String(c));
+  };
+  kids.forEach(add);
+  return el;
+}
+
+/* ---------- Ícones ---------- */
+const ICONS = {
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>',
+  hash: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M10.7 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.6 3.5M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  trash: '<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>',
+  more: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
+  down: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+};
+export function iconEl(name) {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+  return t.content.firstChild;
+}
+export function hydrateIcons(root = document) {
+  root.querySelectorAll("[data-icon]").forEach((el) => {
+    if (el.dataset.done) return;
+    el.dataset.done = "1";
+    el.prepend(iconEl(el.dataset.icon));
+  });
+}
+
+/* ---------- Tema ---------- */
+export function toggleTheme() {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("chat_theme", next); } catch (e) { /* ignora */ }
+}
+export function themeFab() {
+  document.body.append(h("button", { class: "btn icon ghost theme-fab", type: "button", "aria-label": "Alternar tema", onclick: toggleTheme }, iconEl("sun")));
+}
+
+/* ---------- Avatar ---------- */
+function hue(name) { let x = 0; for (const c of String(name)) x = (x * 31 + c.charCodeAt(0)) % 360; return x; }
+export function avatar(name, { size = "", online } = {}) {
+  const hh = hue(name || "?");
+  const el = h("div", { class: ("avatar " + size).trim(), style: `background:linear-gradient(135deg,hsl(${hh} 65% 52%),hsl(${(hh + 40) % 360} 65% 42%))` }, (name || "?")[0]);
+  if (online !== undefined) el.append(h("span", { class: "dot" + (online ? " on" : "") }));
+  return el;
+}
+
+/* ---------- Toast e confirmação ---------- */
+export function toast(text, type = "info", ms = 4200) {
+  let box = document.querySelector(".toasts");
+  if (!box) { box = h("div", { class: "toasts", role: "status", "aria-live": "polite" }); document.body.append(box); }
+  const t = h("div", { class: "toast " + type }, h("div", { class: "t" }, text));
+  box.append(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+export function confirmDialog({ title, text = "", ok = "Confirmar", danger = false }) {
+  return new Promise((resolve) => {
+    const onKey = (e) => { if (e.key === "Escape") close(false); };
+    const close = (v) => { ov.remove(); document.removeEventListener("keydown", onKey); resolve(v); };
+    const okBtn = h("button", { class: "btn " + (danger ? "danger solid" : "primary"), type: "button", onclick: () => close(true) }, ok);
+    const ov = h("div", { class: "overlay", onclick: (e) => { if (e.target === ov) close(false); } },
+      h("div", { class: "modal", role: "dialog", "aria-modal": "true" },
+        h("h3", null, title), h("p", null, text),
+        h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: () => close(false) }, "Cancelar"), okBtn)));
+    document.addEventListener("keydown", onKey);
+    document.body.append(ov);
+    okBtn.focus();
+  });
+}
+
+/* ---------- Datas ---------- */
+const num = (ts) => (typeof ts === "number" ? ts : Date.now());
+export const timeHM = (ts) => new Date(num(ts)).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+export const dayKey = (ts) => new Date(num(ts)).toDateString();
+export function dayLabel(ts) {
+  const d = new Date(num(ts)), n = new Date();
+  if (d.toDateString() === n.toDateString()) return "Hoje";
+  const y = new Date(); y.setDate(n.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Ontem";
+  return d.toLocaleDateString("pt-BR");
+}
+export const dateTime = (ts) => (ts ? new Date(ts).toLocaleString("pt-BR") : "—");
+
+/* ---------- Markdown seguro ---------- */
+let purifyReady = false;
+export function renderMarkdown(text) {
+  const t = String(text || "");
+  if (window.marked && window.DOMPurify) {
+    try {
+      if (!purifyReady) {
+        purifyReady = true;
+        DOMPurify.addHook("afterSanitizeAttributes", (n) => {
+          if (n.tagName === "A") { n.setAttribute("target", "_blank"); n.setAttribute("rel", "noopener noreferrer nofollow"); }
+        });
+      }
+      const html = window.marked.parse(t, { breaks: true, gfm: true });
+      return DOMPurify.sanitize(html, { FORBID_TAGS: ["img", "style", "form", "input", "iframe", "svg"], FORBID_ATTR: ["style"] })
+        .replace(/>\n+(?=<)/g, ">").replace(/<br>\n/g, "<br>").trim();
+    } catch (e) { console.error(e); }
+  }
+  return esc(t).replace(/\n/g, "<br>");
+}

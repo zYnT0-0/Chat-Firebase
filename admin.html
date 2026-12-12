@@ -3,145 +3,118 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Admin - Chat</title>
-<script src="https://cdn.tailwindcss.com"></script>
+<title>Admin — Chat</title>
+<script>try{var t=localStorage.getItem("chat_theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="style.css" />
 </head>
-<body class="bg-[#0d1117] text-[#c9d1d9] p-6">
-<h2 class="text-xl mb-4 text-red-400">🚨 Painel de Administração</h2>
+<body class="scroll">
+<div class="page">
+  <div class="page-head">
+    <a class="btn icon ghost" href="chat.html" aria-label="Voltar" data-icon="back"></a>
+    <h1>Painel de administração</h1>
+    <button class="btn icon ghost" id="themeBtn" aria-label="Alternar tema" data-icon="sun"></button>
+  </div>
 
-<div class="mb-4">
-    <a href="chat.html" class="text-sm text-gray-400 hover:text-white">&larr; Voltar ao Chat</a>
-</div>
+  <div class="stats" id="stats"></div>
 
-<div id="userList" class="space-y-3">
-    <div class="text-gray-500">Carregando usuários...</div>
+  <div class="tabs" role="tablist">
+    <button class="on" id="tabUsers" role="tab">Usuários</button>
+    <button id="tabMsgs" role="tab">Mensagens</button>
+  </div>
+
+  <div class="card" id="usersCard">
+    <div class="field"><input class="input" id="filter" placeholder="Filtrar por nome..." autocomplete="off" /></div>
+    <div id="userList"><div class="empty">Carregando...</div></div>
+  </div>
+  <div class="card" id="msgsCard" hidden>
+    <h3>Últimas mensagens do chat global</h3>
+    <div id="msgList"></div>
+  </div>
 </div>
 
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-app.js";
-import { getDatabase, ref, get, update, onValue, set } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-database.js";
-import { getAuth } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-auth.js";
+import { db, ref, update, remove, onValue, query, limitToLast, serverTimestamp, get, loadSession, guardSession } from "./js/firebase.js";
+import { h, hydrateIcons, avatar, toggleTheme, toast, confirmDialog, timeHM, dayLabel } from "./js/ui.js";
 
-const firebaseConfig = {
-  "apiKey": "AIzaSyDAQS7qpWTDH7itAgn1eAJIeLOfVxy__cM",
-  "authDomain": "chat-firebase-efcbe.firebaseapp.com",
-  "databaseURL": "https://chat-firebase-efcbe-default-rtdb.firebaseio.com",
-  "projectId": "chat-firebase-efcbe",
-  "storageBucket": "chat-firebase-efcbe.firebasestorage.app",
-  "messagingSenderId": "376919463932",
-  "appId": "1:376919463932:web:4b2139df551d0a026ac479",
-  "measurementId": "G-R14XVTJBFL"
-};
-const app = initializeApp(firebaseConfig);
-const db = getDatabase(app);
-const auth = getAuth(app);
-const userListEl = document.getElementById('userList');
+const $ = (id) => document.getElementById(id);
+hydrateIcons();
+$("themeBtn").addEventListener("click", toggleTheme);
 
-const currentUserUid = localStorage.getItem('chat_user_uid');
-if(!currentUserUid) { location.href='index.html'; }
+const { user, profile } = await loadSession();
+guardSession(user.uid, profile);
 
-// Função para verificar se o usuário é administrador
-async function checkAdmin(){
-    const isAdmin = await get(ref(db, `admins/${currentUserUid}`)).then(s => s.exists() && s.val() === true);
-    if(!isAdmin) {
-        alert('Acesso negado. Você não é um administrador.');
-        location.href='chat.html';
-        return false;
-    }
-    return true;
+let isAdmin = false;
+try { isAdmin = (await get(ref(db, "admins/" + user.uid))).val() === true; } catch (e) {}
+if (!isAdmin) { location.replace("chat.html"); await new Promise(() => {}); }
+
+let users = {}, status = {}, msgs = [];
+
+const stat = (n, label) => h("div", { class: "stat" }, h("b", null, n), h("span", null, label));
+
+function renderStats() {
+  const ids = Object.keys(users);
+  $("stats").replaceChildren(
+    stat(ids.length, "Usuários"),
+    stat(ids.filter((u) => status[u] && status[u].state === "online").length, "Online agora"),
+    stat(ids.filter((u) => users[u].isBlocked).length, "Silenciados"),
+    stat(ids.filter((u) => users[u].isBanned).length, "Banidos"));
 }
 
-function renderUser(uid, user, status){
-    const div = document.createElement('div');
-    div.className = 'p-3 bg-[#111318] rounded border border-gray-700';
-    
-    // Status
-    const statusText = status ? (status.state === 'online' ? '🟢 Online' : `🔴 Offline (${new Date(status.last_changed).toLocaleTimeString()})`) : '⚪ Desconhecido';
-    const blockedText = user.isBlocked ? ' (🤫 Silenciado)' : '';
-    const bannedText = user.isBanned ? ' (🔨 BANIDO)' : '';
-
-    let content = `
-        <div class="flex justify-between items-center mb-2">
-            <strong>${user.username || uid}</strong>
-            <span class="text-sm text-gray-400">${statusText}</span>
-        </div>
-        <div class="text-xs text-red-400 mb-3 break-all">UID: ${uid} ${blockedText} ${bannedText}</div>
-        <div class="flex gap-2 text-sm flex-wrap">
-            <button data-action="toggleBlock" data-uid="${uid}" data-isblocked="${user.isBlocked||false}" class="px-3 py-1 rounded ${user.isBlocked ? 'bg-green-600 hover:bg-green-700' : 'bg-yellow-600 hover:bg-yellow-700'}">
-                ${user.isBlocked ? 'Desbloquear Escrita' : 'Bloquear Escrita'}
-            </button>
-            <button data-action="toggleBan" data-uid="${uid}" data-isbanned="${user.isBanned||false}" class="px-3 py-1 rounded ${user.isBanned ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'}">
-                ${user.isBanned ? 'Desbanir' : 'Banir Totalmente'}
-            </button>
-            <button data-action="forceLogout" data-uid="${uid}" class="px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-700">
-                Forçar Logout
-            </button>
-        </div>
-    `;
-    div.innerHTML = content;
-    return div;
+async function act(uid, label, data, danger) {
+  const ok = await confirmDialog({ title: label + "?", text: "Usuário: " + users[uid].username, ok: label, danger });
+  if (!ok) return;
+  try { await update(ref(db, "users/" + uid), data); toast("Feito.", "ok"); }
+  catch (e) { console.error(e); toast("Erro: " + e.message, "err"); }
 }
 
-async function loadUsers(){
-    userListEl.innerHTML = '';
-    const usersSnap = await get(ref(db, 'users'));
-    const statusSnap = await get(ref(db, 'status'));
-    
-    const users = usersSnap.exists() ? usersSnap.val() : {};
-    const statuses = statusSnap.exists() ? statusSnap.val() : {};
-    
-    const userKeys = Object.keys(users).filter(uid => uid !== currentUserUid && users[uid].username);
-
-    if(userKeys.length === 0){
-        userListEl.innerHTML = '<div class="text-gray-400">Nenhum outro usuário encontrado.</div>';
-        return;
-    }
-
-    for(const uid of userKeys){
-        const userEl = renderUser(uid, users[uid], statuses[uid]);
-        userListEl.appendChild(userEl);
-    }
-    
-    // Adicionar listeners após a renderização
-    userListEl.querySelectorAll('button').forEach(button => {
-        button.addEventListener('click', handleAdminAction);
-    });
+function renderUsers() {
+  const q = $("filter").value.trim().toLowerCase();
+  const rows = Object.entries(users)
+    .filter(([uid, u]) => uid !== user.uid && u.username && u.username.includes(q))
+    .sort((a, b) => a[1].username.localeCompare(b[1].username));
+  if (!rows.length) return $("userList").replaceChildren(h("div", { class: "empty" }, "Nenhum usuário encontrado."));
+  $("userList").replaceChildren(...rows.map(([uid, u]) => {
+    const on = status[uid] && status[uid].state === "online";
+    return h("div", { class: "urow" },
+      avatar(u.username, { online: !!on }),
+      h("div", { class: "meta" },
+        h("div", { style: "font-weight:700" }, u.username),
+        h("div", { style: "display:flex;gap:6px;margin-top:3px;flex-wrap:wrap" },
+          h("span", { class: "pill" + (on ? " ok" : "") }, on ? "Online" : "Offline"),
+          u.isBlocked ? h("span", { class: "pill warn" }, "Silenciado") : null,
+          u.isBanned ? h("span", { class: "pill admin" }, "Banido") : null)),
+      h("div", { class: "btns" },
+        h("button", { class: "btn sm", onclick: () => act(uid, u.isBlocked ? "Remover silêncio" : "Silenciar", { isBlocked: !u.isBlocked }, false) }, u.isBlocked ? "Remover silêncio" : "Silenciar"),
+        h("button", { class: "btn sm " + (u.isBanned ? "ok" : "danger"), onclick: () => act(uid, u.isBanned ? "Desbanir" : "Banir", { isBanned: !u.isBanned }, !u.isBanned) }, u.isBanned ? "Desbanir" : "Banir"),
+        h("button", { class: "btn sm", onclick: () => act(uid, "Forçar logout", { forceLogoutAt: serverTimestamp() }, false) }, "Forçar logout")));
+  }));
 }
 
-async function handleAdminAction(e){
-    const btn = e.target;
-    const uid = btn.dataset.uid;
-    const action = btn.dataset.action;
-
-    if(!confirm(`Tem certeza que deseja executar a ação: ${action} no usuário ${uid}?`)) return;
-
-    try{
-        if(action === 'toggleBlock'){
-            const isBlocked = btn.dataset.isblocked === 'true';
-            await update(ref(db, `users/${uid}`), { isBlocked: !isBlocked });
-        } else if(action === 'toggleBan'){
-            const isBanned = btn.dataset.isbanned === 'true';
-            await update(ref(db, `users/${uid}`), { isBanned: !isBanned });
-        } else if(action === 'forceLogout'){
-            await update(ref(db, `users/${uid}`), { forceLogoutAt: Date.now() });
-        }
-        
-        loadUsers(); // Recarrega a lista
-    }catch(e){
-        alert('Erro ao executar ação administrativa: ' + e.message);
-        console.error(e);
-    }
+function renderMsgs() {
+  if (!msgs.length) return $("msgList").replaceChildren(h("div", { class: "empty" }, "Sem mensagens."));
+  $("msgList").replaceChildren(...[...msgs].reverse().map((m) => h("div", { class: "mini-msg" },
+    avatar(m.username, { size: "sm" }),
+    h("div", { class: "txt" }, h("b", null, m.username), " ", h("small", null, dayLabel(m.timestamp) + " " + timeHM(m.timestamp)), h("div", null, m.text)),
+    h("button", { class: "btn sm icon danger", "aria-label": "Apagar", onclick: async () => {
+      if (!(await confirmDialog({ title: "Apagar mensagem?", ok: "Apagar", danger: true }))) return;
+      try { await remove(ref(db, "messages/" + m.id)); } catch (e) { toast("Erro: " + e.message, "err"); }
+    } }, "✕"))));
 }
 
-// Inicia o carregamento e monitora alterações de status (e implicitamente de users)
-(async function initAdmin(){
-    if(await checkAdmin()){
-        // Observa mudanças nos usuários e status para recarregar a lista
-        onValue(ref(db, 'users'), loadUsers);
-        onValue(ref(db, 'status'), loadUsers);
-    }
-})();
+let raf = 0;
+const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { renderStats(); renderUsers(); }); };
 
+onValue(ref(db, "users"), (s) => { users = s.val() || {}; schedule(); });
+onValue(ref(db, "status"), (s) => { status = s.val() || {}; schedule(); });
+onValue(query(ref(db, "messages"), limitToLast(50)), (s) => {
+  msgs = []; s.forEach((c) => { msgs.push({ id: c.key, ...c.val() }); }); renderMsgs();
+});
+$("filter").addEventListener("input", renderUsers);
+
+const tabs = { users: [$("tabUsers"), $("usersCard")], msgs: [$("tabMsgs"), $("msgsCard")] };
+for (const [k, [btn]] of Object.entries(tabs)) btn.addEventListener("click", () => {
+  for (const [kk, [b, c]] of Object.entries(tabs)) { b.classList.toggle("on", kk === k); c.hidden = kk !== k; }
+});
 </script>
 </body>
 </html>

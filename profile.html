@@ -1,51 +1,95 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Perfil</title><script src="https://cdn.tailwindcss.com"></script></head><body class="bg-[#0d1117] text-[#c9d1d9] p-6">
-<a href="chat.html" class="text-sm text-gray-400 hover:text-white mb-4 block">&larr; Voltar ao Chat</a>
-<h2 class="text-lg mb-3">Perfil do Usuário</h2>
-<div id="info" class="bg-[#111318] p-4 rounded"></div>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Perfil — Chat</title>
+<script>try{var t=localStorage.getItem("chat_theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body class="scroll">
+<div class="page">
+  <div class="page-head">
+    <a class="btn icon ghost" href="chat.html" aria-label="Voltar" data-icon="back"></a>
+    <h1>Meu perfil</h1>
+    <button class="btn icon ghost" id="themeBtn" aria-label="Alternar tema" data-icon="sun"></button>
+  </div>
+
+  <div class="card">
+    <div class="profile-top" id="top"></div>
+  </div>
+
+  <div class="card">
+    <h3>Detalhes</h3>
+    <dl class="kv" id="kv"></dl>
+  </div>
+
+  <div class="card">
+    <h3>Alterar senha</h3>
+    <form id="pwForm" novalidate>
+      <div class="field"><label for="cur">Senha atual</label><input class="input" id="cur" type="password" autocomplete="current-password" /></div>
+      <div class="field"><label for="new1">Nova senha</label><input class="input" id="new1" type="password" autocomplete="new-password" /></div>
+      <div class="field"><label for="new2">Confirmar nova senha</label><input class="input" id="new2" type="password" autocomplete="new-password" /></div>
+      <div class="form-msg" id="msg" role="alert"></div>
+      <button class="btn primary" id="pwBtn">Salvar senha</button>
+    </form>
+  </div>
+
+  <button class="btn danger" id="logoutBtn" data-icon="logout">Sair da conta</button>
+</div>
+
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-app.js";
-import { getDatabase, ref, get, onValue } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-database.js";
-import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-auth.js";
-const firebaseConfig = {
-  "apiKey": "AIzaSyDAQS7qpWTDH7itAgn1eAJIeLOfVxy__cM",
-  "authDomain": "chat-firebase-efcbe.firebaseapp.com",
-  "databaseURL": "https://chat-firebase-efcbe-default-rtdb.firebaseio.com",
-  "projectId": "chat-firebase-efcbe",
-  "storageBucket": "chat-firebase-efcbe.firebasestorage.app",
-  "messagingSenderId": "376919463932",
-  "appId": "1:376919463932:web:4b2139df551d0a026ac479",
-  "measurementId": "G-R14XVTJBFL"
-};
-const app = initializeApp(firebaseConfig);
-const db = getDatabase(app);
-const auth = getAuth(app);
+import { auth, db, ref, onValue, loadSession, guardSession, logout, get, emailFor, authError,
+         EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "./js/firebase.js";
+import { h, hydrateIcons, avatar, toggleTheme, dateTime } from "./js/ui.js";
 
-signInAnonymously(auth).catch((e)=>{ console.error("Erro na autenticação anônima:", e); });
+const $ = (id) => document.getElementById(id);
+hydrateIcons();
+$("themeBtn").addEventListener("click", toggleTheme);
+$("logoutBtn").addEventListener("click", () => logout());
 
-const uid = localStorage.getItem('chat_user_uid');
-if(!uid) location.href='index.html';
+const { user, profile } = await loadSession();
+guardSession(user.uid, profile);
 
-onValue(ref(db, `users/${uid}`), async (userSnap) => {
-    if(!userSnap.exists()) return; 
-    const u = userSnap.val();
-    
-    const statusSnap = await get(ref(db, `status/${uid}`));
-    const status = statusSnap.exists() ? statusSnap.val() : null;
-    const adminSnap = await get(ref(db, `admins/${uid}`));
-    const isAdmin = adminSnap.exists() && adminSnap.val() === true;
+let isAdmin = false, online = false, p = profile;
+try { isAdmin = (await get(ref(db, "admins/" + user.uid))).val() === true; } catch (e) {}
 
-    const statusText = status && status.state === 'online' ? 
-        '<span class="text-green-500">🟢 Online</span>' : 
-        `<span class="text-red-500">🔴 Offline</span>`;
-        
-    document.getElementById('info').innerHTML = `
-        <p class="mb-2"><strong>Nome de Usuário:</strong> ${u.username}</p>
-        <p class="mb-2"><strong>Status:</strong> ${statusText}</p>
-        <p class="mb-2"><strong>Função:</strong> ${isAdmin ? '<span class="text-red-400">Administrador</span>' : 'Membro'}</p>
-        <p class="text-xs text-gray-500"><strong>UID:</strong> ${uid}</p>
-        <p class="text-xs text-red-500 mt-2">${u.isBanned ? '🔨 BANIDO' : ''}${u.isBlocked ? ' | 🤫 SILENCIADO' : ''}</p>
-    `;
+function render() {
+  $("top").replaceChildren(
+    avatar(p.username, { size: "lg", online }),
+    h("div", null,
+      h("h2", null, p.username),
+      h("div", { style: "display:flex;gap:6px;margin-top:6px;flex-wrap:wrap" },
+        h("span", { class: "pill " + (online ? "ok" : "") }, online ? "Online" : "Offline"),
+        h("span", { class: "pill " + (isAdmin ? "admin" : "") }, isAdmin ? "Administrador" : "Membro"),
+        p.isBlocked ? h("span", { class: "pill warn" }, "Silenciado") : null)));
+  $("kv").replaceChildren(
+    h("dt", null, "Usuário"), h("dd", null, p.username),
+    h("dt", null, "Conta criada"), h("dd", null, dateTime(p.createdAt)),
+    h("dt", null, "UID"), h("dd", { style: "font-family:var(--mono);font-size:12px" }, user.uid));
+}
+render();
+
+onValue(ref(db, "users/" + user.uid), (s) => { if (s.val()) { p = s.val(); render(); } });
+onValue(ref(db, "status/" + user.uid), (s) => { online = !!s.val() && s.val().state === "online"; render(); });
+
+const msg = $("msg");
+const say = (t, ok = false) => { msg.textContent = t; msg.classList.toggle("ok", ok); };
+$("pwForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const cur = $("cur").value, n1 = $("new1").value, n2 = $("new2").value;
+  if (!cur || !n1) return say("Preencha todos os campos.");
+  if (n1.length < 6) return say("A nova senha precisa ter pelo menos 6 caracteres.");
+  if (n1 !== n2) return say("As senhas não conferem.");
+  $("pwBtn").disabled = true; say("");
+  try {
+    await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(emailFor(p.username), cur));
+    await updatePassword(auth.currentUser, n1);
+    say("Senha alterada com sucesso.", true);
+    $("pwForm").reset();
+  } catch (err) { console.error(err); say(authError(err)); }
+  finally { $("pwBtn").disabled = false; }
 });
 </script>
-</body></html>
+</body>
+</html>

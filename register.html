@@ -1,103 +1,91 @@
 <!doctype html>
 <html lang="pt-BR">
 <head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Registrar — Chat</title>
-<script src="https://cdn.tailwindcss.com"></script>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Criar conta — Chat</title>
+<script>try{var t=localStorage.getItem("chat_theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="style.css" />
 </head>
-<body class="bg-[#0d1117] text-[#c9d1d9] min-h-screen flex items-center justify-center">
-  <div class="w-full max-w-md p-6 bg-[#111318] rounded-lg shadow-lg">
-    <h2 class="text-xl font-semibold mb-4">Criar conta</h2>
-    <label class="text-xs opacity-70">Nome de usuário</label>
-    <input id="username" class="w-full p-2 rounded bg-[#0f1418] border border-gray-700 mb-3" />
-    <label class="text-xs opacity-70">Senha</label>
-    <input id="password" type="password" class="w-full p-2 rounded bg-[#0f1418] border border-gray-700 mb-4" />
-    <div class="flex gap-2">
-      <button id="btnRegister" class="flex-1 bg-blue-600 px-4 py-2 rounded">Registrar</button>
-      <a href="index.html" class="px-4 py-2 rounded border border-gray-700 text-sm">Entrar</a>
+<body class="scroll">
+<main class="auth">
+  <div class="auth-card">
+    <div class="brand">
+      <div class="brand-mark" data-icon="chat"></div>
+      <div><h1>Chat</h1><p>Converse de forma anônima</p></div>
     </div>
-    <div id="msg" class="mt-3 text-sm text-red-400"></div>
+    <h2>Criar conta</h2>
+    <p class="sub">Escolha um nome de usuário. Não pedimos e-mail.</p>
+    <form id="form" novalidate>
+      <div class="field">
+        <label for="username">Nome de usuário</label>
+        <input class="input" id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" />
+        <span class="hint">3 a 20 caracteres: letras minúsculas, números e _</span>
+      </div>
+      <div class="field">
+        <label for="password">Senha</label>
+        <div class="pw-wrap">
+          <input class="input" id="password" type="password" autocomplete="new-password" />
+          <button type="button" class="btn icon ghost toggle" id="pwToggle" aria-label="Mostrar senha" data-icon="eye"></button>
+        </div>
+        <span class="hint">Mínimo de 6 caracteres</span>
+      </div>
+      <div class="field">
+        <label for="password2">Confirmar senha</label>
+        <input class="input" id="password2" type="password" autocomplete="new-password" />
+      </div>
+      <div class="form-msg" id="msg" role="alert"></div>
+      <button class="btn primary" id="btn" style="width:100%">Criar conta</button>
+    </form>
+    <div class="row"><span>Já tem conta?</span><a href="index.html">Entrar</a></div>
   </div>
+</main>
 
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-app.js";
-import { getDatabase, ref, set, get } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-database.js";
-import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/12.5.0/firebase-auth.js";
+import { auth, db, ref, set, serverTimestamp, createUserWithEmailAndPassword, deleteUser, emailFor, authError, USERNAME_RE } from "./js/firebase.js";
+import { hydrateIcons, themeFab, iconEl } from "./js/ui.js";
 
-const firebaseConfig = {
-  apiKey: "AIzaSyDAQS7qpWTDH7itAgn1eAJIeLOfVxy__cM",
-  authDomain: "chat-firebase-efcbe.firebaseapp.com",
-  databaseURL: "https://chat-firebase-efcbe-default-rtdb.firebaseio.com",
-  projectId: "chat-firebase-efcbe",
-  storageBucket: "chat-firebase-efcbe.firebasestorage.app",
-  messagingSenderId: "376919463932",
-  appId: "1:376919463932:web:4b2139df551d0a026ac479",
-  measurementId: "G-R14XVTJBFL"
-};
+const $ = (id) => document.getElementById(id);
+hydrateIcons(); themeFab();
 
-const app = initializeApp(firebaseConfig);
-const db = getDatabase(app);
-const auth = getAuth(app);
+const msg = $("msg");
+const say = (t, ok = false) => { msg.textContent = t; msg.classList.toggle("ok", ok); };
+let busy = false;
 
-// ensure anonymous auth (needed for writes under rules)
-signInAnonymously(auth).catch(()=>{});
+$("pwToggle").addEventListener("click", () => {
+  const p = $("password"), show = p.type === "password";
+  p.type = show ? "text" : "password";
+  $("pwToggle").replaceChildren(iconEl(show ? "eyeoff" : "eye"));
+});
 
-const uEl = document.getElementById('username');
-const pEl = document.getElementById('password');
-const btn = document.getElementById('btnRegister');
-const msg = document.getElementById('msg');
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (busy) return;
+  const username = $("username").value.trim().toLowerCase();
+  const pw = $("password").value;
+  if (!USERNAME_RE.test(username)) return say("Usuário inválido: use a-z, 0-9 e _ (3 a 20 caracteres).");
+  if (pw.length < 6) return say("A senha precisa ter pelo menos 6 caracteres.");
+  if (pw !== $("password2").value) return say("As senhas não conferem.");
 
-async function hashPassword(username, password){
-  const enc = new TextEncoder();
-  const data = enc.encode(username.toLowerCase() + '::' + password);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map(b => b.toString(16).padStart(2,'0')).join('');
-}
-
-btn.addEventListener('click', async () => {
-  msg.textContent = '';
-  const username = uEl.value.trim();
-  const password = pEl.value;
-  if(!username || password.length < 4){ msg.textContent = 'Nome e senha (min 4)'; return; }
-
-  const unameKey = username.toLowerCase();
+  busy = true; $("btn").disabled = true; say("");
+  let cred;
   try {
-    const existing = await get(ref(db, `usernames/${unameKey}`));
-    if(existing.exists()){ msg.textContent = 'Nome já existe.'; return; }
-
-    // ensure we have auth.currentUser (anonymous) to be allowed to write
-    await signInAnonymously(auth).catch(()=>{});
-    const user = auth.currentUser;
-    if(!user){ msg.textContent = 'Erro: não autenticado.'; return; }
-    const uid = user.uid;
-    const hash = await hashPassword(username, password);
-    const now = Date.now();
-
-    const userData = {
-      username,
-      passwordHash: hash,
-      createdAt: now,
-      lastSeen: now,
-      isBanned: false,
-      isBlocked: false,
-      friends: {}
-    };
-
-    await set(ref(db, `users/${uid}`), userData);
-    await set(ref(db, `usernames/${unameKey}`), uid);
-
-    // store session locally and redirect
-    localStorage.setItem('chat_user_uid', uid);
-    localStorage.setItem('chat_user_username', username);
-
-    msg.style.color = 'lightgreen';
-    msg.textContent = 'Conta criada! Entrando...';
-    setTimeout(()=> location.href = 'chat.html', 800);
+    // o Auth garante que o nome é único (e-mail derivado já em uso => erro)
+    cred = await createUserWithEmailAndPassword(auth, emailFor(username), pw);
+  } catch (err) {
+    console.error(err); say(authError(err)); busy = false; $("btn").disabled = false; return;
+  }
+  try {
+    const uid = cred.user.uid;
+    await set(ref(db, "users/" + uid), { username, createdAt: serverTimestamp() });
+    await set(ref(db, "usernames/" + username), uid);
+    say("Conta criada! Entrando...", true);
+    location.replace("chat.html");
   } catch (err) {
     console.error(err);
-    msg.textContent = 'Erro ao registrar. Verifique as regras do DB.';
+    try { await deleteUser(cred.user); } catch (e) { /* ignora */ }
+    say("Não foi possível salvar o perfil. Confira se as regras do banco foram publicadas.");
+    busy = false; $("btn").disabled = false;
   }
 });
 </script>

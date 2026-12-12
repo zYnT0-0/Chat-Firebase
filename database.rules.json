@@ -1,0 +1,107 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "users": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && (root.child('admins/' + auth.uid).val() === true || (auth.uid === $uid && !data.exists() && !newData.child('isBanned').exists() && !newData.child('isBlocked').exists() && !newData.child('forceLogoutAt').exists() && !newData.child('friends').exists()))",
+        ".validate": "!newData.exists() || newData.hasChildren(['username', 'createdAt'])",
+        "username": { ".validate": "newData.isString() && newData.val().matches(/^[a-z0-9_]{3,20}$/)" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "isBanned": { ".validate": "newData.isBoolean()" },
+        "isBlocked": { ".validate": "newData.isBoolean()" },
+        "forceLogoutAt": { ".validate": "newData.isNumber()" },
+        "friends": {
+          "$fid": {
+            ".write": "auth != null && ((!newData.exists() && (auth.uid === $uid || auth.uid === $fid)) || (auth.uid === $fid && root.child('friendRequests/' + auth.uid + '/' + $uid).exists()) || (auth.uid === $uid && root.child('friendRequests/' + auth.uid + '/' + $fid).exists()))",
+            ".validate": "newData.val() === true"
+          }
+        },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "usernames": {
+      ".read": "auth != null",
+      "$name": {
+        ".write": "auth != null && !data.exists() && newData.val() === auth.uid && root.child('users/' + auth.uid + '/username').val() === $name",
+        ".validate": "newData.isString() && $name.matches(/^[a-z0-9_]{3,20}$/)"
+      }
+    },
+
+    "admins": {
+      "$uid": { ".read": "auth != null && auth.uid === $uid" }
+    },
+
+    "status": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['state', 'last_changed']) && (newData.child('state').val() === 'online' || newData.child('state').val() === 'offline')"
+      }
+    },
+
+    "messages": {
+      ".read": "auth != null && root.child('users/' + auth.uid + '/isBanned').val() !== true",
+      "$id": {
+        ".write": "auth != null && (root.child('admins/' + auth.uid).val() === true || (root.child('users/' + auth.uid + '/isBanned').val() !== true && root.child('users/' + auth.uid + '/isBlocked').val() !== true && ((!data.exists() && newData.child('userId').val() === auth.uid) || (data.exists() && data.child('userId').val() === auth.uid))))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['userId', 'username', 'text', 'timestamp']) && newData.child('text').val().length > 0 && newData.child('username').val() === root.child('users/' + newData.child('userId').val() + '/username').val() && (data.exists() ? (newData.child('userId').val() === data.child('userId').val() && newData.child('timestamp').val() === data.child('timestamp').val()) : (newData.child('userId').val() === auth.uid && newData.child('timestamp').val() === now)))",
+        "userId": { ".validate": "newData.isString()" },
+        "username": { ".validate": "newData.isString()" },
+        "text": { ".validate": "newData.isString() && newData.val().length <= 2000" },
+        "timestamp": { ".validate": "newData.isNumber()" },
+        "editedAt": { ".validate": "newData.isNumber() && newData.val() === now" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "typing": {
+      "global": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isBoolean()"
+        }
+      }
+    },
+
+    "friendRequests": {
+      "$to": {
+        ".read": "auth != null && auth.uid === $to",
+        "$from": {
+          ".write": "auth != null && (auth.uid === $to || (auth.uid === $from && (!newData.exists() || ($to !== auth.uid && newData.child('from').val() === auth.uid))))",
+          ".validate": "newData.hasChildren(['from', 'at']) && newData.child('from').val() === $from",
+          "from": { ".validate": "newData.isString()" },
+          "at": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+
+    "privateMessages": {
+      "$room": {
+        ".read": "auth != null && ($room.beginsWith(auth.uid + '_') || $room.endsWith('_' + auth.uid))",
+        "messages": {
+          "$id": {
+            ".write": "auth != null && ($room.beginsWith(auth.uid + '_') || $room.endsWith('_' + auth.uid)) && root.child('users/' + auth.uid + '/isBanned').val() !== true && root.child('users/' + auth.uid + '/isBlocked').val() !== true && root.child('users/' + auth.uid + '/friends/' + $room.replace(auth.uid, '').replace('_', '')).val() === true && ((!data.exists() && newData.child('userId').val() === auth.uid) || (data.exists() && data.child('userId').val() === auth.uid))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['userId', 'username', 'text', 'timestamp']) && newData.child('text').val().length > 0 && newData.child('username').val() === root.child('users/' + newData.child('userId').val() + '/username').val() && (data.exists() ? (newData.child('userId').val() === data.child('userId').val() && newData.child('timestamp').val() === data.child('timestamp').val()) : (newData.child('userId').val() === auth.uid && newData.child('timestamp').val() === now)))",
+            "userId": { ".validate": "newData.isString()" },
+            "username": { ".validate": "newData.isString()" },
+            "text": { ".validate": "newData.isString() && newData.val().length <= 2000" },
+            "timestamp": { ".validate": "newData.isNumber()" },
+            "editedAt": { ".validate": "newData.isNumber() && newData.val() === now" },
+            "$other": { ".validate": false }
+          }
+        },
+        "typing": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && ($room.beginsWith(auth.uid + '_') || $room.endsWith('_' + auth.uid))",
+            ".validate": "newData.isBoolean()"
+          }
+        }
+      }
+    }
+  }
+}
