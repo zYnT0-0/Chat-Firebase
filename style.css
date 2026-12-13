@@ -693,3 +693,9 @@ html { background: var(--bg); }
 .poll-foot { display: flex; align-items: center; justify-content: space-between; font-size: 12px; opacity: .85; }
 .poll-foot .btn { color: inherit; }
 .poll-inputs { display: grid; gap: 8px; }
+
+/* campo de escrita: uma linha, sem barra de rolagem aparente */
+.composer textarea { scrollbar-width: none; text-overflow: ellipsis; }
+.composer textarea::-webkit-scrollbar { display: none; }
+.composer-box { gap: 2px; }
+@media (max-width: 520px) { .composer-box .btn.icon { width: 36px; } }
