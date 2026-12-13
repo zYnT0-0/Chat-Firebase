@@ -40,6 +40,9 @@ const S = {
   lastId: null,
   unsubMsgs: null,
   unsubTyping: null,
+  groupLast: null,     // meu último envio no grupo aberto (modo lento)
+  offset: 0,           // diferença entre relógio local e servidor
+  unsubLast: null,
 };
 
 const isOnline = (uid) => !!(S.status[uid] && S.status[uid].state === "online");
@@ -48,6 +51,24 @@ const typingBase = () => S.room.type === "global" ? "typing/global" : S.room.typ
 const isGroupMember = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].members && S.groups[groupId].members[uid]);
 const isGroupAdmin = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].admins && S.groups[groupId].admins[uid]);
 const roomIdFor = (a, b) => [a, b].sort().join("_");
+
+/* histórico de ações dos admins do grupo (gravado junto com a própria ação) */
+function addLog(updates, groupId, action, extra = {}) {
+  const id = push(ref(db, `groupLogs/${groupId}`)).key;
+  updates[`groupLogs/${groupId}/${id}`] = { by: S.uid, byName: S.name, action, at: serverTimestamp(), ...extra };
+}
+const LOG_TEXT = {
+  rename: (l) => `alterou o nome do grupo (${l.detail || ""})`,
+  photo: () => "alterou a imagem do grupo",
+  add_member: (l) => `adicionou ${l.targetName || "alguém"} ao grupo`,
+  remove_member: (l) => `removeu ${l.targetName || "alguém"} do grupo`,
+  promote: (l) => `promoveu ${l.targetName || "alguém"} a administrador`,
+  demote: (l) => `removeu ${l.targetName || "alguém"} dos administradores`,
+  slowmode: (l) => `alterou o modo lento: ${l.detail || ""}`,
+  delete_message: (l) => `apagou uma mensagem de ${l.targetName || "alguém"}: "${l.detail || ""}"`,
+};
+const SLOW_OPTIONS = [[0, "Desligado"], [5, "5 segundos"], [10, "10 segundos"], [30, "30 segundos"], [60, "1 minuto"], [300, "5 minutos"], [900, "15 minutos"], [3600, "1 hora"]];
+const slowLabel = (sec) => (SLOW_OPTIONS.find(([v]) => v === sec) || [0, sec + "s"])[1].toLowerCase();
 
 /* =====================  Não lidas (estilo Discord)  ===================== */
 // Guarda só a última mensagem lida de cada conversa neste navegador (grátis, sem escrita no banco).
@@ -184,7 +205,8 @@ function renderHeader() {
     const members = Object.keys(g.members || {}).length;
     const name = g.name || r.title || "Grupo";
     $("roomTitle").textContent = name;
-    $("roomSub").textContent = `Grupo · ${members} ${members === 1 ? "membro" : "membros"}`;
+    const slow = Number(g.settings && g.settings.slowMode) || 0;
+    $("roomSub").textContent = `Grupo · ${members} ${members === 1 ? "membro" : "membros"}` + (slow ? ` · Modo lento: ${slowLabel(slow)}` : "");
     $("roomAvatar").replaceChildren(avatar(name, { photo: g.photo || r.photo }));
     document.title = name + " — Chat";
   } else {
@@ -383,6 +405,30 @@ function createGroupDialog() {
   nameInput.focus();
 }
 
+async function openGroupLog(groupId) {
+  const list = h("div", { class: "group-log" }, h("div", { class: "empty" }, "Carregando..."));
+  const close = () => ov.remove();
+  const ov = h("div", { class: "overlay", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal group-modal", role: "dialog", "aria-modal": "true" },
+      h("h3", null, "Histórico de ações"),
+      h("p", null, "Últimas 100 ações dos administradores deste grupo."),
+      list,
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Fechar"))));
+  document.body.append(ov);
+  try {
+    const snap = await get(query(ref(db, `groupLogs/${groupId}`), limitToLast(100)));
+    const rows = [];
+    snap.forEach((c) => { rows.push(c.val()); });
+    rows.reverse();
+    list.replaceChildren(...(rows.length ? rows.map((l) => h("div", { class: "log-row" },
+      h("div", null, h("b", null, l.byName || "?"), " " + ((LOG_TEXT[l.action] || (() => l.action))(l))),
+      h("small", null, dayLabel(l.at) + " " + timeHM(l.at)))) : [h("div", { class: "empty" }, "Nenhuma ação registrada ainda.")]));
+  } catch (e) {
+    console.error(e);
+    list.replaceChildren(h("div", { class: "empty" }, "Não foi possível carregar o histórico. Confira se as regras novas foram publicadas."));
+  }
+}
+
 function openGroupSettings(groupId) {
   const group = S.groups[groupId];
   if (!group || !isGroupAdmin(groupId)) return toast("Somente administradores podem configurar este grupo.", "err");
@@ -394,6 +440,8 @@ function openGroupSettings(groupId) {
   const photoPreview = avatar(group.name || "G", { photo });
   const membersBox = h("div", { class: "group-members" });
   const addSelect = h("select", { class: "input" });
+  const slowSelect = h("select", { class: "input" }, ...SLOW_OPTIONS.map(([v, l]) => h("option", { value: String(v) }, l)));
+  slowSelect.value = String(Number(group.settings && group.settings.slowMode) || 0);
   const message = h("div", { class: "form-msg", role: "alert" });
   const close = () => overlay.remove();
   const save = h("button", { class: "btn primary", type: "button" }, "Salvar configurações");
@@ -403,11 +451,14 @@ function openGroupSettings(groupId) {
       h("div", { class: "group-photo-row" }, photoPreview, h("button", { class: "btn sm", type: "button", onclick: () => fileInput.click() }, "Alterar imagem"),
         h("button", { class: "btn sm ghost", type: "button", onclick: () => { photo = null; photoPreview.replaceChildren(h("span", null, (group.name || "G")[0])); photoPreview.style.background = "var(--own)"; } }, "Remover"), fileInput),
       h("div", { class: "field" }, h("label", null, "Nome do grupo"), nameInput),
+      h("div", { class: "field" }, h("label", null, "Modo lento (tempo mínimo entre mensagens de cada membro)"), slowSelect,
+        h("span", { class: "hint" }, "Administradores não são limitados.")),
       h("div", { class: "sec-title" }, "Membros e administradores"), membersBox,
       h("div", { class: "field" }, h("label", null, "Adicionar um amigo"), h("div", { class: "group-add-row" }, addSelect,
         h("button", { class: "btn sm", type: "button", id: "addGroupMemberBtn" }, "Adicionar"))),
       message,
-      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Fechar"), save)));
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: () => openGroupLog(groupId) }, "Histórico de ações"),
+        h("button", { class: "btn", type: "button", onclick: close }, "Fechar"), save)));
 
   function refreshAddSelect() {
     const currentMembers = group.members || {};
@@ -436,6 +487,7 @@ function openGroupSettings(groupId) {
           if (!(await confirmDialog({ title: `Remover ${name}?`, text: "A pessoa perderá acesso a este grupo.", ok: "Remover", danger: true }))) return;
           const updates = { [`groups/${groupId}/members/${uid}`]: null, [`userGroups/${uid}/${groupId}`]: null };
           if (canManageAdmins && group.admins?.[uid]) updates[`groups/${groupId}/admins/${uid}`] = null;
+          addLog(updates, groupId, "remove_member", { target: uid, targetName: name });
           try {
             await update(ref(db), updates);
             toast(`${name} foi removido do grupo.`, "ok");
@@ -455,7 +507,9 @@ function openGroupSettings(groupId) {
     const uid = addSelect.value;
     if (!uid || !S.friends[uid] || (group.members || {})[uid]) return;
     try {
-      await update(ref(db), { [`groups/${groupId}/members/${uid}`]: true, [`userGroups/${uid}/${groupId}`]: true });
+      const upd = { [`groups/${groupId}/members/${uid}`]: true, [`userGroups/${uid}/${groupId}`]: true };
+      addLog(upd, groupId, "add_member", { target: uid, targetName: S.names[uid] || "Usuário" });
+      await update(ref(db), upd);
       group.members = { ...(group.members || {}), [uid]: true };
       refreshAddSelect(); drawMembers();
       toast(`${S.names[uid] || "Usuário"} adicionado ao grupo.`, "ok");
@@ -466,10 +520,18 @@ function openGroupSettings(groupId) {
     if (name.length < 2 || name.length > 32) { message.textContent = "O nome precisa ter entre 2 e 32 caracteres."; return; }
     save.disabled = true; message.textContent = "Salvando...";
     const updates = { [`groups/${groupId}/name`]: name, [`groups/${groupId}/photo`]: photo || null };
+    if (name !== (group.name || "")) addLog(updates, groupId, "rename", { detail: `${group.name || ""} → ${name}`.slice(0, 120) });
+    if ((photo || null) !== (group.photo || null)) addLog(updates, groupId, "photo");
+    const slow = Number(slowSelect.value) || 0, oldSlow = Number(group.settings && group.settings.slowMode) || 0;
+    updates[`groups/${groupId}/settings/slowMode`] = slow > 0 ? slow : null;
+    if (slow !== oldSlow) addLog(updates, groupId, "slowmode", { detail: slow > 0 ? slowLabel(slow) : "desligado" });
     if (canManageAdmins) {
       for (const uid of Object.keys(group.members || {})) {
-        if (uid === group.createdBy || adminDraft[uid]) updates[`groups/${groupId}/admins/${uid}`] = true;
+        const was = !!(group.admins && group.admins[uid]);
+        const will = uid === group.createdBy || !!adminDraft[uid];
+        if (will) updates[`groups/${groupId}/admins/${uid}`] = true;
         else updates[`groups/${groupId}/admins/${uid}`] = null;
+        if (uid !== group.createdBy && was !== will) addLog(updates, groupId, will ? "promote" : "demote", { target: uid, targetName: S.names[uid] || "Usuário" });
       }
     }
     try {
@@ -500,7 +562,7 @@ function watchUserGroups() {
         } else {
           S.groups[id] = { id, ...value };
           if (S.room.type === "group" && S.room.id === id) {
-            S.room.title = value.name; S.room.photo = value.photo || null; renderHeader();
+            S.room.title = value.name; S.room.photo = value.photo || null; renderHeader(); slowTick();
           }
         }
         renderSide();
@@ -526,8 +588,11 @@ function openRoom(room) {
   S.stick = true; S.lastId = null; S.reply = null; drawReplyBar(); hideMention();
   if (oldKey !== roomKey(room)) restartUnread(oldKey);
   if (UN[roomKey(room)]) { UN[roomKey(room)].count = 0; UN[roomKey(room)].last = null; }
+  if (S.unsubLast) { S.unsubLast(); S.unsubLast = null; }
+  S.groupLast = null;
+  if (room.type === "group") S.unsubLast = onValue(ref(db, `groupLast/${room.id}/${S.uid}`), (snap) => { S.groupLast = snap.val(); slowTick(); }, () => {});
   closeDrawer(); hideEmoji();
-  renderHeader(); renderSide(); renderComposer();
+  renderHeader(); renderSide(); renderComposer(); slowTick();
   subscribeMessages(); subscribeTyping();
   $("input").focus({ preventScroll: true });
 }
@@ -821,7 +886,11 @@ async function deleteMsg(m) {
   const ok = await confirmDialog({ title: "Apagar mensagem?", text: "Essa ação não pode ser desfeita.", ok: "Apagar", danger: true });
   if (!ok) return;
   try {
-    await remove(ref(db, `${msgBase()}/${m.id}`));
+    if (S.room.type === "group" && m.userId !== S.uid) {
+      const upd = { [`${msgBase()}/${m.id}`]: null };
+      addLog(upd, S.room.id, "delete_message", { target: m.userId, targetName: m.username || S.names[m.userId] || "?", detail: snippet(m.text).slice(0, 60) });
+      await update(ref(db), upd);
+    } else await remove(ref(db, `${msgBase()}/${m.id}`));
   } catch (e) { console.error(e); toast(errText(e), "err"); }
 }
 
@@ -960,6 +1029,29 @@ function stopVoiceRecording() {
   try { voiceRecorder.stop(); } catch (e) { console.error(e); cancelVoiceDraft(); }
 }
 
+/* modo lento */
+const DEFAULT_PLACEHOLDER = $("input").placeholder;
+let slowTimer = null, lastSlowWait = false;
+function slowRemaining() {
+  if (S.room.type !== "group" || isGroupAdmin(S.room.id)) return 0;
+  const slow = Number(S.groups[S.room.id] && S.groups[S.room.id].settings && S.groups[S.room.id].settings.slowMode) || 0;
+  if (!slow || typeof S.groupLast !== "number") return 0;
+  return Math.max(0, slow * 1000 - (Date.now() + S.offset - S.groupLast));
+}
+function slowTick() {
+  const rem = slowRemaining();
+  const ph = rem > 0 ? `Modo lento: aguarde ${Math.ceil(rem / 1000)}s para enviar` : DEFAULT_PLACEHOLDER;
+  if ($("input").placeholder !== ph) $("input").placeholder = ph;
+  if (rem > 0 && !slowTimer) slowTimer = setInterval(slowTick, 500);
+  if (rem <= 0 && slowTimer) { clearInterval(slowTimer); slowTimer = null; }
+  if ((rem > 0) !== lastSlowWait) { lastSlowWait = rem > 0; renderComposer(); }
+}
+const slowBlocked = () => {
+  const rem = slowRemaining();
+  if (rem > 0) { toast(`Modo lento ativo: aguarde ${Math.ceil(rem / 1000)}s.`, "info"); return true; }
+  return false;
+};
+
 function renderComposer() {
   const dmLost = S.room.type === "dm" && !S.friends[S.room.uid];
   const groupLost = S.room.type === "group" && !isGroupMember(S.room.id);
@@ -967,11 +1059,12 @@ function renderComposer() {
   const recording = !!voiceRecorder && voiceRecorder.state === "recording";
   const voiceLocked = voiceRequestPending || recording || !!voicePendingBlob || sendingVoice;
   $("input").disabled = off || voiceLocked;
-  $("sendBtn").disabled = off || voiceLocked;
+  const slowWait = slowRemaining() > 0;
+  $("sendBtn").disabled = off || voiceLocked || slowWait;
   $("emojiBtn").disabled = off || voiceLocked;
   $("voiceBtn").disabled = off || sendingVoice || voiceRequestPending || (!!voicePendingBlob && !recording);
   $("voiceCancel").disabled = sendingVoice;
-  $("voiceSend").disabled = off || sendingVoice || !voicePendingBlob;
+  $("voiceSend").disabled = off || sendingVoice || !voicePendingBlob || slowWait;
   $("voiceBtn").classList.toggle("recording", recording);
   const b = $("banner");
   b.hidden = !off;
@@ -1080,6 +1173,7 @@ function blobToDataURL(blob) {
 
 async function sendVoice() {
   if (!voicePendingBlob || sendingVoice || !voiceRoomBase || voiceRoomBase !== msgBase()) return;
+  if (slowBlocked()) return;
   const dmLost = S.room.type === "dm" && !S.friends[S.room.uid];
   const groupLost = S.room.type === "group" && !isGroupMember(S.room.id);
   if (S.muted || dmLost || groupLost) return toast(S.muted ? "Você está silenciado." : dmLost ? "Vocês não são mais amigos." : "Você não participa mais deste grupo.", "err");
@@ -1102,7 +1196,9 @@ async function sendVoice() {
       audioDuration: duration,
     };
     if (sentReply) data.replyTo = sentReply;
-    await set(messageRef, data);
+    if (S.room.type === "group" && base === msgBase()) {
+      await update(ref(db), { [`${base}/${messageRef.key}`]: data, [`groupLast/${S.room.id}/${S.uid}`]: serverTimestamp() });
+    } else await set(messageRef, data);
     if (base === msgBase()) S.stick = true;
     if (sentReply && S.reply && S.reply.id === sentReply.id) { S.reply = null; drawReplyBar(); }
     resetVoiceDraft();
@@ -1135,14 +1231,19 @@ async function send() {
   const input = $("input");
   const text = input.value.trim();
   if (!text || sending || input.disabled) return;
+  if (slowBlocked()) return;
   sending = true;
+  const base = msgBase(), isGroup = S.room.type === "group", gid = S.room.id;
   input.value = ""; autosize(); typingOff(); S.stick = true;
   const data = { userId: S.uid, username: S.name, text, timestamp: serverTimestamp() };
   const sentReply = S.reply;
   if (sentReply) data.replyTo = { ...sentReply };
   S.reply = null; drawReplyBar(); hideMention();
   try {
-    await push(ref(db, msgBase()), data);
+    if (isGroup) {
+      const id = push(ref(db, base)).key;
+      await update(ref(db), { [`${base}/${id}`]: data, [`groupLast/${gid}/${S.uid}`]: serverTimestamp() });
+    } else await push(ref(db, base), data);
   } catch (e) {
     console.error(e);
     input.value = text; autosize(); S.reply = sentReply; drawReplyBar();
@@ -1432,6 +1533,7 @@ onValue(ref(db, `settings/${S.uid}/appearance`), (snap) => {
   S.appearance = copyAppearance(snap.val() || DEFAULT_APPEARANCE);
   applyThemeColors(S.appearance);
 });
+onValue(ref(db, ".info/serverTimeOffset"), (snap) => { S.offset = Number(snap.val()) || 0; });
 document.addEventListener("visibilitychange", markRead);
 window.addEventListener("focus", markRead);
 watchUserGroups();

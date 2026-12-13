@@ -182,3 +182,8 @@ export function renderMarkdown(text) {
   }
   return esc(t).replace(/\n/g, "<br>");
 }
+
+/* ---------- PWA: registra o service worker (necessário para instalar o app) ---------- */
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => { navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("sw", e)); });
+}

@@ -252,6 +252,15 @@
         },
         "$other": {
           ".validate": false
+        },
+        "settings": {
+          ".write": "auth != null && root.child('groups/' + $groupId + '/admins/' + auth.uid).val() === true",
+          "slowMode": {
+            ".validate": "newData.isNumber() && newData.val() >= 5 && newData.val() <= 3600"
+          },
+          "$other": {
+            ".validate": false
+          }
         }
       }
     },
@@ -268,8 +277,8 @@
       "$groupId": {
         ".read": "auth != null && root.child('groups/' + $groupId + '/members/' + auth.uid).val() === true",
         "$id": {
-          ".write": "auth != null && root.child('groups/' + $groupId + '/members/' + auth.uid).val() === true && root.child('users/' + auth.uid + '/isBanned').val() !== true && root.child('users/' + auth.uid + '/isBlocked').val() !== true && ((!data.exists() && newData.child('userId').val() === auth.uid) || (data.exists() && (data.child('userId').val() === auth.uid || root.child('groups/' + $groupId + '/admins/' + auth.uid).val() === true)))",
-          ".validate": "!newData.exists() || (newData.hasChildren(['userId', 'username', 'text', 'timestamp']) && newData.child('text').val().length > 0 && newData.child('text').val().length <= 2000 && newData.child('username').val() === root.child('users/' + newData.child('userId').val() + '/username').val() && (data.exists() ? (newData.child('userId').val() === data.child('userId').val() && newData.child('timestamp').val() === data.child('timestamp').val()) : (newData.child('userId').val() === auth.uid && newData.child('timestamp').val() === now)))",
+          ".write": "auth != null && root.child('groups/' + $groupId + '/members/' + auth.uid).val() === true && root.child('users/' + auth.uid + '/isBanned').val() !== true && root.child('users/' + auth.uid + '/isBlocked').val() !== true && ((!data.exists() && newData.child('userId').val() === auth.uid && (root.child('groups/' + $groupId + '/admins/' + auth.uid).val() === true || !root.child('groups/' + $groupId + '/settings/slowMode').exists() || !root.child('groupLast/' + $groupId + '/' + auth.uid).exists() || now - root.child('groupLast/' + $groupId + '/' + auth.uid).val() >= root.child('groups/' + $groupId + '/settings/slowMode').val() * 1000)) || (data.exists() && (data.child('userId').val() === auth.uid || root.child('groups/' + $groupId + '/admins/' + auth.uid).val() === true)))",
+          ".validate": "!newData.exists() || (newData.hasChildren(['userId', 'username', 'text', 'timestamp']) && newData.child('text').val().length > 0 && newData.child('text').val().length <= 2000 && newData.child('username').val() === root.child('users/' + newData.child('userId').val() + '/username').val() && (data.exists() ? (newData.child('userId').val() === data.child('userId').val() && newData.child('timestamp').val() === data.child('timestamp').val()) : (newData.child('userId').val() === auth.uid && newData.child('timestamp').val() === now && newData.parent().parent().parent().child('groupLast').child($groupId).child(auth.uid).val() === now)))",
           "userId": {
             ".validate": "newData.isString()"
           },
@@ -360,6 +369,48 @@
         },
         "$other": {
           ".validate": false
+        }
+      }
+    },
+    "groupLast": {
+      "$groupId": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid && root.child('groups/' + $groupId + '/members/' + auth.uid).val() === true",
+          ".validate": "newData.val() === now"
+        }
+      }
+    },
+    "groupLogs": {
+      "$groupId": {
+        ".read": "auth != null && root.child('groups/' + $groupId + '/admins/' + auth.uid).val() === true",
+        "$logId": {
+          ".write": "auth != null && !data.exists() && newData.exists() && root.child('groups/' + $groupId + '/admins/' + auth.uid).val() === true",
+          ".validate": "newData.hasChildren(['by', 'byName', 'action', 'at']) && newData.child('by').val() === auth.uid && newData.child('at').val() === now",
+          "by": {
+            ".validate": "newData.isString()"
+          },
+          "byName": {
+            ".validate": "newData.isString() && newData.val().length <= 20"
+          },
+          "action": {
+            ".validate": "newData.isString() && (newData.val() === 'rename' || newData.val() === 'photo' || newData.val() === 'add_member' || newData.val() === 'remove_member' || newData.val() === 'promote' || newData.val() === 'demote' || newData.val() === 'slowmode' || newData.val() === 'delete_message')"
+          },
+          "at": {
+            ".validate": "newData.isNumber()"
+          },
+          "target": {
+            ".validate": "newData.isString()"
+          },
+          "targetName": {
+            ".validate": "newData.isString() && newData.val().length <= 20"
+          },
+          "detail": {
+            ".validate": "newData.isString() && newData.val().length <= 120"
+          },
+          "$other": {
+            ".validate": false
+          }
         }
       }
     }

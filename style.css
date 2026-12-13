@@ -278,7 +278,7 @@ body.resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .msg:not(.own) .tools { left: 54px; }
 .msg.own .tools { right: 54px; }
-.msg:hover .tools, .msg.active .tools, .msg:focus-within .tools { display: flex; }
+.msg.active .tools { display: flex; }
 .edit-box { display: flex; flex-direction: column; gap: 8px; min-width: min(420px, 70vw); }
 .edit-box textarea { width: 100%; min-height: 64px; resize: vertical; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
 .edit-box .btns { display: flex; gap: 6px; justify-content: flex-end; }
@@ -608,3 +608,8 @@ textarea.input { height: auto; padding: 10px 14px; resize: vertical; min-height:
 .vp-mute { width: 28px; height: 28px; color: var(--muted); }
 .vp-mute:hover { background: var(--surface-3); color: var(--text); }
 .vp-mute svg { width: 16px; height: 16px; }
+
+/* Histórico de ações do grupo */
+.group-log { display: grid; gap: 6px; max-height: 50vh; overflow: auto; margin: 10px 0 14px; }
+.log-row { padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 13.5px; }
+.log-row small { color: var(--muted); }
