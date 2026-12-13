@@ -47,7 +47,30 @@ const S = {
   unsubLast: null,
 };
 
-const isOnline = (uid) => !!(S.status[uid] && S.status[uid].state === "online");
+S.mode = "online"; S.idle = false; S.lastActive = Date.now();
+try { const m = localStorage.getItem("chat_mode_" + user.uid); if (["online", "away", "dnd", "invisible"].includes(m)) S.mode = m; } catch (e) { /* ignora */ }
+const MODES = {
+  online: ["Online", "Todos veem que você está online"],
+  away: ["Ausente", "Aparece com a bolinha amarela"],
+  dnd: ["Não perturbe", "Sem avisos de mensagens novas"],
+  invisible: ["Invisível", "Os outros veem você offline"],
+};
+const effMode = () => (S.mode === "online" && S.idle ? "away" : S.mode);
+// "" = offline/invisível; "on" | "away" | "dnd" = bolinha
+function dotOf(uid) {
+  if (uid === S.uid) { if (!S.connected) return ""; const m = effMode(); return m === "invisible" ? "" : m === "online" ? "on" : m; }
+  const st = S.status[uid];
+  if (!st || st.state !== "online") return "";
+  return st.mode === "invisible" ? "" : st.mode === "away" || st.mode === "dnd" ? st.mode : "on";
+}
+const isOnline = (uid) => dotOf(uid) !== "";
+function presenceText(uid) {
+  const d = dotOf(uid);
+  if (d === "on") return "Online";
+  if (d === "away") return "Ausente";
+  if (d === "dnd") return "Não perturbe";
+  return uid === S.uid && S.connected ? "Invisível" : "Offline";
+}
 const msgBase = () => S.room.type === "global" ? "messages" : S.room.type === "group" ? `groupMessages/${S.room.id}` : `privateMessages/${S.room.id}/messages`;
 const typingBase = () => S.room.type === "global" ? "typing/global" : S.room.type === "group" ? `groupTyping/${S.room.id}` : `privateMessages/${S.room.id}/typing`;
 const isGroupMember = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].members && S.groups[groupId].members[uid]);
@@ -177,7 +200,7 @@ async function systemNotify(title, body, key) {
 }
 
 function notifyIncoming(k, room, fresh) {
-  if (isMutedKey(k)) return;
+  if (isMutedKey(k) || S.mode === "dnd") return;
   if (document.visibilityState === "visible" && roomKey(S.room) === k) return;   // já está vendo
   const last = fresh[fresh.length - 1];
   const title = roomTitleFor(room);
@@ -303,7 +326,7 @@ function renderMe() {
     av(S.uid, S.name, { online: S.connected }),
     h("div", { style: "min-width:0" },
       h("div", { class: "name" }, S.name),
-      h("div", { class: "state" }, S.connected ? "Online" : "Conectando...")
+      h("div", { class: "state" }, S.connected ? presenceText(S.uid) : "Conectando...")
     )
   );
 }
@@ -320,7 +343,7 @@ function renderHeader() {
   const settingsBtn = $("groupSettingsBtn");
   if (settingsBtn) settingsBtn.hidden = r.type !== "group" || !isGroupAdmin(r.id);
   if (r.type === "global") {
-    const n = Object.values(S.status).filter((st) => st && st.state === "online").length;
+    const n = Object.keys(S.status).filter((u) => isOnline(u)).length;
     $("roomTitle").textContent = "Chat global";
     $("roomSub").textContent = `${n} online agora`;
     $("roomAvatar").replaceChildren(h("div", { class: "avatar", style: "background:var(--own)" }, iconEl("hash")));
@@ -337,8 +360,8 @@ function renderHeader() {
   } else {
     $("roomTitle").textContent = r.title;
     const st = (P[r.uid] || {}).status;
-    $("roomSub").textContent = (isOnline(r.uid) ? "Online" : "Offline") + (st ? " · " + st : "");
-    $("roomAvatar").replaceChildren(av(r.uid, r.title, { online: isOnline(r.uid) }));
+    $("roomSub").textContent = presenceText(r.uid) + (st ? " · " + st : "");
+    $("roomAvatar").replaceChildren(av(r.uid, r.title, { online: dotOf(r.uid) }));
     document.title = r.title + " — Chat";
   }
   drawMuteBtn();
@@ -404,7 +427,7 @@ function renderSide() {
       if (S.friends[uid]) action = h("button", { class: "btn sm", onclick: () => { $("search").value = ""; renderSide(); openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: name }); } }, "Conversar");
       else if (S.sent.has(uid)) action = h("span", { class: "pill ok" }, "Enviado");
       else action = h("button", { class: "btn sm primary", onclick: () => sendRequest(uid) }, "Adicionar");
-      const a = av(uid, name, { size: "sm", online: isOnline(uid) });
+      const a = av(uid, name, { size: "sm", online: dotOf(uid) });
       a.style.cursor = "pointer"; a.onclick = () => openProfile(uid);
       const meta = h("div", { class: "meta", style: "cursor:pointer", onclick: () => openProfile(uid) }, name);
       if (score >= 12) meta.append(h("div", { class: "desc" }, "Sugestão aproximada"));
@@ -449,9 +472,9 @@ function renderSide() {
     for (const uid of fr) {
       const n = S.names[uid] || "usuário";
       const active = S.room.type === "dm" && S.room.uid === uid;
-      const dv = unreadView("d:" + roomIdFor(S.uid, uid), (P[uid] || {}).status || (isOnline(uid) ? "Online" : "Offline"));
+      const dv = unreadView("d:" + roomIdFor(S.uid, uid), (P[uid] || {}).status || presenceText(uid));
       out.push(h("button", { class: "item" + (active ? " active" : "") + (dv.badge ? " unread" : ""), onclick: () => openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: n }) },
-        av(uid, n, { online: isOnline(uid) }),
+        av(uid, n, { online: dotOf(uid) }),
         h("div", { class: "meta" }, h("div", { class: "title" }, n, muteIcon("d:" + roomIdFor(S.uid, uid))), h("div", { class: "desc" }, dv.desc)), dv.badge));
     }
   }
@@ -602,7 +625,7 @@ function openGroupSettings(groupId) {
       const creator = uid === group.createdBy;
       const isAdmin = !!adminDraft[uid];
       const row = h("div", { class: "group-member" },
-        av(uid, name, { size: "sm", online: isOnline(uid) }),
+        av(uid, name, { size: "sm", online: dotOf(uid) }),
         h("div", { class: "meta" }, h("div", { class: "name" }, name), h("div", { class: "role" }, creator ? "Criador" : isAdmin ? "Administrador" : "Membro")));
       if (canManageAdmins) {
         const check = h("input", { type: "checkbox" }); check.checked = isAdmin; check.disabled = creator;
@@ -932,6 +955,7 @@ function msgEl(m, grouped) {
   const tools = S.editing !== m.id ? h("div", { class: "tools" },
     !S.muted ? h("button", { class: "btn icon sm ghost", title: "Responder", "aria-label": "Responder", onclick: () => startReply(m) }, "↩") : null,
     own && !m.audioData ? h("button", { class: "btn icon sm ghost", title: "Editar", "aria-label": "Editar", onclick: () => { S.editing = m.id; renderMessages(); } }, iconEl("edit")) : null,
+    !own ? h("button", { class: "btn icon sm ghost", title: "Denunciar", "aria-label": "Denunciar", onclick: () => openReport(m) }, iconEl("flag")) : null,
     canDelete ? h("button", { class: "btn icon sm ghost danger", title: "Apagar", "aria-label": "Apagar", onclick: () => deleteMsg(m) }, iconEl("trash")) : null) : null;
 
   const quote = m.replyTo ? h("button", { class: "reply-quote", type: "button", onclick: () => jumpTo(m.replyTo.id) },
@@ -951,6 +975,43 @@ function msgEl(m, grouped) {
     if (!was) row.classList.add("active");
   });
   return row;
+}
+
+const REPORT_REASONS = [["spam", "Spam ou flood"], ["abuse", "Assédio ou ofensa"], ["inappropriate", "Conteúdo impróprio"], ["other", "Outro motivo"]];
+function openReport(m) {
+  if (document.querySelector(".report-dlg")) return;
+  let reason = "spam";
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
+  const opts = REPORT_REASONS.map(([k, label]) => {
+    const r = h("input", { type: "radio", name: "rp", value: k });
+    if (k === reason) r.checked = true;
+    r.addEventListener("change", () => { reason = k; });
+    return h("label", { class: "mode-row" }, r, h("span", { class: "mode-text" }, h("b", null, label)));
+  });
+  const send = h("button", { class: "btn danger solid", type: "button" }, "Denunciar");
+  send.addEventListener("click", async () => {
+    send.disabled = true;
+    try {
+      await set(ref(db, `reports/${S.uid}_${m.id}`), {
+        by: S.uid, byName: S.name, userId: m.userId, username: m.username || S.names[m.userId] || "?",
+        text: m.audioData ? "🎙️ Mensagem de voz" : String(m.text || "").slice(0, 200),
+        kind: S.room.type, room: roomKey(S.room), msgId: m.id, reason, at: serverTimestamp(),
+      });
+      toast("Denúncia enviada aos administradores.", "ok");
+    } catch (e) {
+      toast(/permission_denied/i.test(e.code + e.message) ? "Você já denunciou essa mensagem." : errText(e), "err");
+    }
+    close();
+  });
+  const ov = h("div", { class: "overlay report-dlg", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true" },
+      h("h3", null, "Denunciar mensagem"),
+      h("p", null, `De ${m.username || "?"}: ${m.audioData ? "mensagem de voz" : String(m.text || "").slice(0, 80)}`),
+      h("div", { class: "mode-list" }, opts),
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancelar"), send)));
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(ov);
 }
 
 function renderMessages() {
@@ -1056,10 +1117,10 @@ function drawProfile() {
     h("div", { class: "pc-banner", style: bannerStyle(p.color, hh) }),
     h("div", { class: "pc-body" },
       h("div", { class: "pc-top" },
-        av(uid, name, { size: "lg", online: isOnline(uid) }),
+        av(uid, name, { size: "lg", online: dotOf(uid) }),
         p.status ? h("div", { class: "pc-status" }, p.status) : null),
       h("div", { class: "pc-name" }, name),
-      h("div", { class: "pc-sub" }, isOnline(uid) ? "Online" : "Offline"),
+      h("div", { class: "pc-sub" }, presenceText(uid)),
       h("div", { class: "pc-box" }, h("div", { class: "pc-h" }, "Sobre mim"), bioEl)),
     h("div", { class: "btns pc-btns" }, btns)));
 }
@@ -1438,7 +1499,7 @@ function drawMention() {
   mentionPop.replaceChildren(...mItems.map((n, i) => h("button", {
     type: "button", class: "mention-item" + (i === mIndex ? " on" : ""),
     onmousedown: (e) => { e.preventDefault(); pickMention(i); },
-  }, av(S.byName[n], n, { size: "sm", online: isOnline(S.byName[n]) }), h("span", null, n))));
+  }, av(S.byName[n], n, { size: "sm", online: dotOf(S.byName[n]) }), h("span", null, n))));
   mentionPop.hidden = false;
 }
 function pickMention(i) {
@@ -1510,9 +1571,14 @@ function copyAppearance(value) {
   }
   return out;
 }
+const PRESETS = [
+  ["Padrão", "#5865f2", "#4752c4"], ["Oceano", "#0ea5e9", "#0369a1"], ["Floresta", "#22a06b", "#15704a"],
+  ["Rosa", "#ec4899", "#be185d"], ["Pôr do sol", "#f97316", "#c2410c"], ["Roxo", "#8b5cf6", "#6d28d9"],
+  ["Vermelho", "#ef4444", "#b91c1c"], ["Grafite", "#64748b", "#334155"],
+];
 function openAppearanceDialog() {
   const draft = copyAppearance(S.appearance);
-  const save = h("button", { class: "btn primary", type: "button" }, "Salvar cores");
+  const save = h("button", { class: "btn primary", type: "button" }, "Salvar");
   const feedback = h("div", { class: "form-msg", role: "status" });
   const close = () => { applyThemeColors(S.appearance); overlay.remove(); };
   const preview = h("div", { class: "appearance-preview" },
@@ -1529,6 +1595,13 @@ function openAppearanceDialog() {
     h("div", { class: "modal appearance-modal", role: "dialog", "aria-modal": "true" },
       h("h3", null, "Personalizar aparência"),
       h("p", null, "Escolha as cores principais do chat. Cada tema salva sua própria combinação, vinculada à sua conta."),
+      h("div", { class: "preset-title" }, "Temas prontos"),
+      h("div", { class: "preset-grid" }, PRESETS.map(([name, p1, p2]) => h("button", { class: "preset", type: "button", onclick: () => {
+        for (const t of ["dark", "light"]) { draft[t].primary = p1; draft[t].secondary = p2; }
+        overlay.querySelectorAll("input[type=color]").forEach((el) => { el.value = draft[el.dataset.theme][el.dataset.color]; });
+        updatePreview(); applyThemeColors(draft);
+      } }, h("span", { class: "preset-sw", style: `background:linear-gradient(135deg,${p1},${p2})` }), name))),
+      h("div", { class: "preset-title" }, "Ou escolha as cores à mão"),
       h("div", { class: "appearance-grid" }, themeCard("dark", "Modo escuro"), themeCard("light", "Modo claro")),
       preview,
       h("div", { class: "btns", style: "justify-content:space-between" },
@@ -1573,6 +1646,13 @@ document.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { menuPop.hidden = true; hideEmoji(); closeDrawer(); closeProfile(); if (!e.defaultPrevented && S.reply) { S.reply = null; drawReplyBar(); } } });
 $("themeBtn").addEventListener("click", toggleTheme);
 $("appearanceBtn").addEventListener("click", () => { menuPop.hidden = true; openAppearanceDialog(); });
+$("statusBtn").addEventListener("click", () => { menuPop.hidden = true; openStatusDialog(); });
+updateStatusLabel();
+const setAppH = () => document.documentElement.style.setProperty("--app-h", (window.visualViewport ? window.visualViewport.height : window.innerHeight) + "px");
+setAppH();
+window.addEventListener("resize", setAppH);
+window.addEventListener("orientationchange", setAppH);
+if (window.visualViewport) window.visualViewport.addEventListener("resize", () => { setAppH(); window.scrollTo(0, 0); });
 $("logoutBtn").addEventListener("click", () => { typingOff(); logout(); });
 
 const closeDrawer = () => $("app").classList.remove("drawer");
@@ -1641,6 +1721,45 @@ onValue(ref(db, `friendRequests/${S.uid}`), (snap) => {
   renderSide();
 });
 
+function presenceData() {
+  const d = { state: "online", last_changed: serverTimestamp() };
+  const m = effMode();
+  if (m !== "online") d.mode = m;
+  return d;
+}
+function publishMode() {
+  if (S.connected) set(ref(db, `status/${S.uid}`), presenceData()).catch(() => {});
+  renderMe(); renderSide(); renderHeader(); updateStatusLabel();
+}
+function updateStatusLabel() { const el = $("statusLabel"); if (el) el.textContent = MODES[S.mode][0]; }
+function setMode(k) {
+  S.mode = k;
+  try { localStorage.setItem("chat_mode_" + S.uid, k); } catch (e) { /* ignora */ }
+  publishMode();
+}
+function openStatusDialog() {
+  if (document.querySelector(".status-dlg")) return;
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
+  const rows = Object.entries(MODES).map(([k, [label, desc]]) =>
+    h("button", { class: "mode-row" + (S.mode === k ? " on" : ""), type: "button", onclick: () => { setMode(k); close(); } },
+      h("span", { class: "mode-dot " + (k === "online" ? "on" : k) }),
+      h("span", { class: "mode-text" }, h("b", null, label), h("small", null, desc))));
+  const ov = h("div", { class: "overlay status-dlg", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true" }, h("h3", null, "Seu status"),
+      h("div", { class: "mode-list" }, rows),
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Fechar"))));
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(ov);
+}
+// ausente automático após 5 min sem usar o app
+const touchActive = () => { S.lastActive = Date.now(); if (S.idle) { S.idle = false; publishMode(); } };
+["mousemove", "keydown", "pointerdown", "touchstart", "scroll"].forEach((ev) => document.addEventListener(ev, touchActive, { passive: true, capture: true }));
+setInterval(() => {
+  const idle = Date.now() - S.lastActive > 5 * 60 * 1000;
+  if (idle !== S.idle) { S.idle = idle; if (S.mode === "online") publishMode(); else S.idle = idle; }
+}, 30000);
+
 // presença (onDisconnect é registrado ANTES de marcar online)
 onValue(ref(db, ".info/connected"), (snap) => {
   S.connected = snap.val() === true;
@@ -1648,7 +1767,7 @@ onValue(ref(db, ".info/connected"), (snap) => {
   if (S.connected) {
     const r = ref(db, `status/${S.uid}`);
     onDisconnect(r).set({ state: "offline", last_changed: serverTimestamp() })
-      .then(() => set(r, { state: "online", last_changed: serverTimestamp() }))
+      .then(() => set(r, presenceData()))
       .catch((e) => console.error("presença", e));
   }
 });
@@ -1713,4 +1832,4 @@ setTimeout(() => {
   } catch (e) { /* ignora */ }
 }, 5000);
 
-initExtras({ S, openRoom, jumpTo, loadMore, slowTick, renderComposer, openNotifyDialog, openMuteDialog });
+initExtras({ S, openRoom, jumpTo, loadMore, slowTick, renderComposer, openNotifyDialog, openMuteDialog, openAppearanceDialog });

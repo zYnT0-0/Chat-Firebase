@@ -33,6 +33,7 @@
   <div class="tabs" role="tablist">
     <button class="on" id="tabUsers" role="tab">Usuários</button>
     <button id="tabMsgs" role="tab">Mensagens</button>
+    <button id="tabReps" role="tab">Denúncias<span class="rep-count" id="repCount" hidden></span></button>
   </div>
 
   <div class="card" id="usersCard">
@@ -41,12 +42,21 @@
   </div>
   <div class="card" id="msgsCard" hidden>
     <h3>Últimas mensagens do chat global</h3>
+    <div class="bulk-bar">
+      <button class="btn sm" id="selAll" type="button">Selecionar todas</button>
+      <button class="btn sm danger" id="delSel" type="button" disabled>Apagar selecionadas</button>
+      <button class="btn sm danger" id="clearAll" type="button">Limpar chat global</button>
+    </div>
     <div id="msgList"></div>
+  </div>
+  <div class="card" id="repsCard" hidden>
+    <h3>Denúncias de mensagens</h3>
+    <div id="repList"><div class="empty">Nenhuma denúncia.</div></div>
   </div>
 </div>
 
 <script type="module">
-import { db, ref, update, remove, onValue, query, limitToLast, serverTimestamp, get, loadSession, guardSession } from "./js/firebase.js";
+import { db, ref, update, remove, onValue, query, limitToLast, limitToFirst, orderByChild, equalTo, serverTimestamp, get, loadSession, guardSession } from "./js/firebase.js";
 import { h, hydrateIcons, avatar, toggleTheme, applyThemeColors, toast, confirmDialog, timeHM, dayLabel } from "./js/ui.js";
 
 const $ = (id) => document.getElementById(id);
@@ -61,7 +71,41 @@ let isAdmin = false;
 try { isAdmin = (await get(ref(db, "admins/" + user.uid))).val() === true; } catch (e) {}
 if (!isAdmin) { location.replace("chat.html"); await new Promise(() => {}); }
 
-let users = {}, status = {}, msgs = [];
+let users = {}, status = {}, msgs = [], reps = {};
+const picked = new Set();
+
+// apaga várias mensagens do chat global de uma vez (em lotes)
+async function delIds(ids) {
+  for (let i = 0; i < ids.length; i += 100) {
+    const u = {}; ids.slice(i, i + 100).forEach((id) => { u[id] = null; });
+    await update(ref(db, "messages"), u);
+  }
+}
+function drawBulk() {
+  $("delSel").disabled = !picked.size;
+  $("delSel").textContent = picked.size ? `Apagar selecionadas (${picked.size})` : "Apagar selecionadas";
+}
+async function delUserMsgs(uid) {
+  if (!(await confirmDialog({ title: "Apagar todas as mensagens de " + users[uid].username + " no chat global?", ok: "Apagar", danger: true }))) return;
+  try {
+    const snap = await get(query(ref(db, "messages"), orderByChild("userId"), equalTo(uid)));
+    const ids = []; snap.forEach((c) => { ids.push(c.key); });
+    await delIds(ids); toast(ids.length + " mensagens apagadas.", "ok");
+  } catch (e) { console.error(e); toast("Erro: " + e.message, "err"); }
+}
+async function clearGlobal() {
+  if (!(await confirmDialog({ title: "Apagar TODAS as mensagens do chat global?", text: "Isso não pode ser desfeito.", ok: "Apagar tudo", danger: true }))) return;
+  try {
+    let total = 0;
+    for (;;) {
+      const snap = await get(query(ref(db, "messages"), limitToFirst(100)));
+      const ids = []; snap.forEach((c) => { ids.push(c.key); });
+      if (!ids.length) break;
+      await delIds(ids); total += ids.length;
+    }
+    toast(total + " mensagens apagadas.", "ok");
+  } catch (e) { console.error(e); toast("Erro: " + e.message, "err"); }
+}
 
 const stat = (n, label) => h("div", { class: "stat" }, h("b", null, n), h("span", null, label));
 
@@ -100,6 +144,7 @@ function renderUsers() {
       h("div", { class: "btns" },
         h("button", { class: "btn sm", onclick: () => act(uid, u.isBlocked ? "Remover silêncio" : "Silenciar", { isBlocked: !u.isBlocked }, false) }, u.isBlocked ? "Remover silêncio" : "Silenciar"),
         h("button", { class: "btn sm " + (u.isBanned ? "ok" : "danger"), onclick: () => act(uid, u.isBanned ? "Desbanir" : "Banir", { isBanned: !u.isBanned }, !u.isBanned) }, u.isBanned ? "Desbanir" : "Banir"),
+        h("button", { class: "btn sm danger", onclick: () => delUserMsgs(uid) }, "Apagar mensagens"),
         h("button", { class: "btn sm", onclick: () => act(uid, "Forçar logout", { forceLogoutAt: serverTimestamp() }, false) }, "Forçar logout")));
   }));
 }
@@ -107,6 +152,7 @@ function renderUsers() {
 function renderMsgs() {
   if (!msgs.length) return $("msgList").replaceChildren(h("div", { class: "empty" }, "Sem mensagens."));
   $("msgList").replaceChildren(...[...msgs].reverse().map((m) => h("div", { class: "mini-msg" },
+    h("input", { type: "checkbox", "aria-label": "Selecionar", checked: picked.has(m.id) || null, onchange: (e) => { e.target.checked ? picked.add(m.id) : picked.delete(m.id); drawBulk(); } }),
     avatar(m.username, { size: "sm" }),
     h("div", { class: "txt" }, h("b", null, m.username), " ", h("small", null, dayLabel(m.timestamp) + " " + timeHM(m.timestamp)), h("div", null, m.text)),
     h("button", { class: "btn sm icon danger", "aria-label": "Apagar", onclick: async () => {
@@ -124,6 +170,43 @@ onValue(query(ref(db, "messages"), limitToLast(50)), (s) => {
   msgs = []; s.forEach((c) => { msgs.push({ id: c.key, ...c.val() }); }); renderMsgs();
 });
 $("filter").addEventListener("input", renderUsers);
+$("selAll").addEventListener("click", () => { const all = msgs.length && picked.size === msgs.length; picked.clear(); if (!all) msgs.forEach((m) => picked.add(m.id)); renderMsgs(); drawBulk(); });
+$("delSel").addEventListener("click", async () => {
+  if (!(await confirmDialog({ title: `Apagar ${picked.size} mensagens?`, ok: "Apagar", danger: true }))) return;
+  try { await delIds([...picked]); picked.clear(); drawBulk(); toast("Mensagens apagadas.", "ok"); } catch (e) { toast("Erro: " + e.message, "err"); }
+});
+$("clearAll").addEventListener("click", clearGlobal);
+
+/* denúncias: agrupadas por mensagem */
+const REASON = { spam: "Spam ou flood", abuse: "Assédio ou ofensa", inappropriate: "Conteúdo impróprio", other: "Outro motivo" };
+const roomName = (r) => (r.kind === "global" ? "Chat global" : r.kind === "group" ? "Grupo" : "Conversa privada");
+async function dismiss(keys) { const u = {}; keys.forEach((k) => { u[k] = null; }); await update(ref(db, "reports"), u); }
+function renderReps() {
+  const groups = {};
+  for (const [k, r] of Object.entries(reps)) {
+    const g = groups[r.msgId] || (groups[r.msgId] = { r, keys: [], by: [], reasons: new Set(), last: 0 });
+    g.keys.push(k); g.by.push(r.byName); g.reasons.add(REASON[r.reason] || r.reason); g.last = Math.max(g.last, r.at || 0);
+  }
+  const list = Object.values(groups).sort((a, b) => b.keys.length - a.keys.length || b.last - a.last);
+  const c = $("repCount"); c.hidden = !list.length; c.textContent = list.length;
+  if (!list.length) return $("repList").replaceChildren(h("div", { class: "empty" }, "Nenhuma denúncia."));
+  $("repList").replaceChildren(...list.map((g) => {
+    const r = g.r, uid = r.userId;
+    return h("div", { class: "mini-msg", style: "flex-wrap:wrap" },
+      avatar(r.username, { size: "sm" }),
+      h("div", { class: "txt" },
+        h("b", null, r.username), " ", h("small", null, `${roomName(r)} · ${g.keys.length} denúncia(s) · ${[...g.reasons].join(", ")}`),
+        h("div", null, r.text), h("small", null, "Por: " + [...new Set(g.by)].join(", "))),
+      h("div", { class: "btns", style: "display:flex;gap:6px;flex-wrap:wrap" },
+        r.kind === "global" ? h("button", { class: "btn sm danger", onclick: async () => {
+          try { await remove(ref(db, "messages/" + r.msgId)); await dismiss(g.keys); toast("Mensagem apagada.", "ok"); } catch (e) { toast("Erro: " + e.message, "err"); }
+        } }, "Apagar mensagem") : null,
+        users[uid] && uid !== user.uid ? h("button", { class: "btn sm", onclick: () => act(uid, users[uid].isBlocked ? "Remover silêncio" : "Silenciar", { isBlocked: !users[uid].isBlocked }, false) }, users[uid].isBlocked ? "Remover silêncio" : "Silenciar") : null,
+        users[uid] && uid !== user.uid ? h("button", { class: "btn sm danger", onclick: () => act(uid, users[uid].isBanned ? "Desbanir" : "Banir", { isBanned: !users[uid].isBanned }, !users[uid].isBanned) }, users[uid].isBanned ? "Desbanir" : "Banir") : null,
+        h("button", { class: "btn sm", onclick: async () => { try { await dismiss(g.keys); } catch (e) { toast("Erro: " + e.message, "err"); } } }, "Dispensar")));
+  }));
+}
+onValue(ref(db, "reports"), (s) => { reps = s.val() || {}; renderReps(); }, () => {});
 
 // controle do chat global (limite de envio e fechar o chat)
 onValue(ref(db, "config/global"), (s) => { const v = s.val() || {}; $("gSlow").value = String(v.slowMode || 0); $("gLock").checked = v.locked === true; });
@@ -132,7 +215,7 @@ const saveCfg = () => update(ref(db, "config/global"), { slowMode: Number($("gSl
 $("gSlow").addEventListener("change", saveCfg);
 $("gLock").addEventListener("change", saveCfg);
 
-const tabs = { users: [$("tabUsers"), $("usersCard")], msgs: [$("tabMsgs"), $("msgsCard")] };
+const tabs = { users: [$("tabUsers"), $("usersCard")], msgs: [$("tabMsgs"), $("msgsCard")], reps: [$("tabReps"), $("repsCard")] };
 for (const [k, [btn]] of Object.entries(tabs)) btn.addEventListener("click", () => {
   for (const [kk, [b, c]] of Object.entries(tabs)) { b.classList.toggle("on", kk === k); c.hidden = kk !== k; }
 });

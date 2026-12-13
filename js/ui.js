@@ -47,6 +47,7 @@ const ICONS = {
   palette: '<path d="M12 3a9 9 0 1 0 0 18h1.2a1.8 1.8 0 0 0 1.4-3c-.6-.7-.1-1.8.9-1.8H18a3 3 0 0 0 3-3c0-5-4-10.2-9-10.2Z"/><circle cx="7.5" cy="10" r="1"/><circle cx="10" cy="6.5" r="1"/><circle cx="15" cy="7.5" r="1"/><circle cx="17" cy="12" r="1"/>',
   settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.3 1-1.4 2.4-1.6-.6a8 8 0 0 1-1.7 1l-.3 1.7h-2.8l-.3-1.7a8 8 0 0 1-1.7-1l-1.6.6-1.4-2.4 1.3-1a8 8 0 0 1 0-2l-1.3-1 1.4-2.4 1.6.6a8 8 0 0 1 1.7-1l.3-1.7h2.8l.3 1.7a8 8 0 0 1 1.7 1l1.6-.6 1.4 2.4-1.3 1a8 8 0 0 1 0 2Z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  flag: '<path d="M4 22V4M4 4h13l-2.5 4L17 12H4"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   bellOff: '<path d="M8.7 3A6 6 0 0 1 18 8c0 2.6.4 4.5.9 5.8M17 17H3s3-2 3-9c0-.7.1-1.3.3-1.9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0M2 2l20 20"/>',
 };
@@ -91,8 +92,15 @@ export function toggleTheme() {
   const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
   document.documentElement.dataset.theme = next;
   applyThemeColors(customThemeColors);
+  syncBarColor();
   try { localStorage.setItem("chat_theme", next); } catch (e) { /* ignora */ }
 }
+// cor da barra do sistema acompanha o tema (evita faixa de outra cor no topo do app instalado)
+export function syncBarColor() {
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.content = getComputedStyle(document.documentElement).getPropertyValue("--surface").trim() || "#2b2d31";
+}
+document.addEventListener("DOMContentLoaded", syncBarColor);
 export function themeFab() {
   document.body.append(h("button", { class: "btn icon ghost theme-fab", type: "button", "aria-label": "Alternar tema", onclick: toggleTheme }, iconEl("sun")));
 }
@@ -105,7 +113,7 @@ export function avatar(name, { size = "", online, photo } = {}) {
   const ok = typeof photo === "string" && PHOTO_RE.test(photo);
   const el = h("div", { class: ("avatar " + size).trim(), style: `background:linear-gradient(135deg,hsl(${hh} 65% 52%),hsl(${(hh + 40) % 360} 65% 42%))` }, ok ? null : (name || "?")[0]);
   if (ok) el.append(h("img", { src: photo, alt: "" }));
-  if (online !== undefined) el.append(h("span", { class: "dot" + (online ? " on" : "") }));
+  if (online !== undefined) el.append(h("span", { class: "dot" + (online === true ? " on" : typeof online === "string" && online ? " " + online : "") }));
   return el;
 }
 

@@ -13,6 +13,7 @@ const SHORTCUTS = [
   ["Alt + V", "Gravar / parar mensagem de voz"],
   ["Alt + E", "Abrir os emojis"],
   ["Alt + M", "Silenciar a conversa aberta"],
+  ["Alt + S", "Mudar seu status"],
   ["Alt + N", "Notificações"],
   ["Alt + T", "Alternar tema claro/escuro"],
   ["Enter / Shift + Enter", "Enviar / quebrar linha"],
@@ -78,8 +79,10 @@ function openSettings(ctx, tab = "atalhos") {
   const draw = () => {
     tabs.replaceChildren(
       h("button", { class: tab === "atalhos" ? "on" : "", type: "button", onclick: () => { tab = "atalhos"; draw(); } }, "Atalhos"),
-      h("button", { class: tab === "notif" ? "on" : "", type: "button", onclick: () => { tab = "notif"; draw(); } }, "Notificações"));
+      h("button", { class: tab === "notif" ? "on" : "", type: "button", onclick: () => { tab = "notif"; draw(); } }, "Notificações"),
+      h("button", { class: tab === "visual" ? "on" : "", type: "button", onclick: () => { tab = "visual"; draw(); } }, "Aparência"));
     if (tab === "atalhos") body.replaceChildren(h("div", { class: "kbd-list" }, SHORTCUTS.map(([k, d]) => h("div", { class: "kbd-row" }, h("span", null, d), h("span", { class: "kbd-keys" }, k)))));
+    else if (tab === "visual") body.replaceChildren(h("p", null, "Cores principal e secundária dos temas claro e escuro."), h("button", { class: "btn primary", type: "button", onclick: () => { box.close(); ctx.openAppearanceDialog(); } }, "Personalizar cores"));
     else body.replaceChildren(h("p", null, "Avisos de mensagens novas e silenciar conversas."), h("button", { class: "btn primary", type: "button", onclick: () => { box.close(); ctx.openNotifyDialog(); } }, "Gerenciar notificações"));
   };
   draw();
@@ -116,6 +119,7 @@ function bindShortcuts(ctx) {
       case "KeyV": e.preventDefault(); click("voiceBtn"); break;
       case "KeyE": e.preventDefault(); click("emojiBtn"); break;
       case "KeyM": e.preventDefault(); click("muteBtn"); break;
+      case "KeyS": e.preventDefault(); click("statusBtn"); break;
       case "KeyN": e.preventDefault(); click("notifyBtn"); break;
       case "KeyT": e.preventDefault(); click("themeBtn"); break;
     }

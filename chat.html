@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
 <title>Chat</title>
 <script>try{var t=localStorage.getItem("chat_theme");if(t)document.documentElement.dataset.theme=t;var w=Number(localStorage.getItem("chat_sidebar_width"));if(w>=240&&w<=520)document.documentElement.style.setProperty("--sidebar-width",w+"px")}catch(e){}</script>
 <link rel="stylesheet" href="style.css" />
@@ -25,6 +25,7 @@
           <a href="profile.html"><span data-icon="user"></span>Meu perfil</a>
           <a href="admin.html" id="adminLink" hidden><span data-icon="shield"></span>Painel admin</a>
           <button id="themeBtn"><span data-icon="sun"></span>Alternar tema</button>
+          <button id="statusBtn"><span data-icon="user"></span>Status: <b id="statusLabel">Online</b></button>
           <button id="notifyBtn"><span data-icon="bell"></span>Notificações</button>
           <button id="appearanceBtn"><span data-icon="palette"></span>Personalizar cores</button>
           <div class="sep"></div>

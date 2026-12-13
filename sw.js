@@ -1,8 +1,8 @@
 // Service worker do app: guarda o "esqueleto" do site para abrir rápido e instalar como app.
 // O chat em si (Firebase) sempre usa a rede.
-const CACHE = "chat-shell-v2";
+const CACHE = "chat-shell-v3";
 const SHELL = ["/", "/index.html", "/chat.html", "/register.html", "/profile.html", "/admin.html", "/style.css",
-  "/js/firebase.js", "/js/ui.js", "/js/chat.js", "/icons/icon-192.png", "/icons/icon-512.png"];
+  "/js/firebase.js", "/js/ui.js", "/js/chat.js", "/js/extras.js", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting()));
