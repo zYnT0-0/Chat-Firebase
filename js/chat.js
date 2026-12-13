@@ -1,6 +1,6 @@
 import {
   db, ref, set, push, update, remove, get, onValue, query, limitToLast,
-  onDisconnect, serverTimestamp, loadSession, guardSession, logout
+  onDisconnect, serverTimestamp, loadSession, guardSession, logout, orderByKey, startAfter
 } from "./firebase.js";
 import {
   h, hue, hydrateIcons, iconEl, avatar, toast, confirmDialog, toggleTheme,
@@ -48,6 +48,60 @@ const typingBase = () => S.room.type === "global" ? "typing/global" : S.room.typ
 const isGroupMember = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].members && S.groups[groupId].members[uid]);
 const isGroupAdmin = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].admins && S.groups[groupId].admins[uid]);
 const roomIdFor = (a, b) => [a, b].sort().join("_");
+
+/* =====================  Não lidas (estilo Discord)  ===================== */
+// Guarda só a última mensagem lida de cada conversa neste navegador (grátis, sem escrita no banco).
+const UN = {}; // chave da conversa -> { room, count, last, off }
+const roomKey = (r) => (r.type === "global" ? "global" : r.type === "group" ? "g:" + r.id : "d:" + r.id);
+const roomPath = (r) => (r.type === "global" ? "messages" : r.type === "group" ? `groupMessages/${r.id}` : `privateMessages/${r.id}/messages`);
+const readStoreKey = (k) => `chat_read_${S.uid}_${k}`;
+function getRead(k) { try { return localStorage.getItem(readStoreKey(k)); } catch (e) { return null; } }
+function setRead(k, id) { try { localStorage.setItem(readStoreKey(k), id); } catch (e) { /* ignora */ } }
+const previewOf = (m) => `${m.username || "?"}: ${m.audioData ? "🎙️ Mensagem de voz" : String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 80)}`;
+
+function startUnread(u) {
+  if (u.off) { u.off(); u.off = null; }
+  const k = roomKey(u.room), base = roomPath(u.room), lastRead = getRead(k);
+  const q = lastRead
+    ? query(ref(db, base), orderByKey(), startAfter(lastRead), limitToLast(100))
+    : query(ref(db, base), limitToLast(1));
+  u.off = onValue(q, (snap) => {
+    const arr = [];
+    snap.forEach((c) => { arr.push({ id: c.key, ...c.val() }); });
+    if (!lastRead) { // primeira vez neste navegador: tudo que já existe conta como lido
+      setRead(k, arr.length ? arr[arr.length - 1].id : "-");
+      return startUnread(u);
+    }
+    const before = u.count + "|" + u.last;
+    if (roomKey(S.room) === k) { u.count = 0; u.last = null; }
+    else {
+      const inc = arr.filter((m) => m.userId !== S.uid && !S.blocks[m.userId]);
+      u.count = inc.length;
+      u.last = inc.length ? previewOf(inc[inc.length - 1]) : null;
+    }
+    if (before !== u.count + "|" + u.last) renderSide();
+  }, () => { u.count = 0; u.last = null; });
+}
+function restartUnread(k) { const u = UN[k]; if (u) { u.count = 0; u.last = null; startUnread(u); } }
+function syncUnread() {
+  const want = new Map([["global", { type: "global", id: "global" }]]);
+  for (const id of Object.keys(S.groups)) want.set("g:" + id, { type: "group", id });
+  for (const uid of Object.keys(S.friends)) { const id = roomIdFor(S.uid, uid); want.set("d:" + id, { type: "dm", id }); }
+  for (const [k, r] of want) if (!UN[k]) { UN[k] = { room: r, count: 0, last: null, off: null }; startUnread(UN[k]); }
+  for (const k of Object.keys(UN)) if (!want.has(k)) { if (UN[k].off) UN[k].off(); delete UN[k]; }
+}
+function markRead() {
+  if (document.visibilityState !== "visible" || !S.msgs || !S.msgs.length) return;
+  const k = roomKey(S.room);
+  setRead(k, S.msgs[S.msgs.length - 1].id);
+  const u = UN[k];
+  if (u && (u.count || u.last)) { u.count = 0; u.last = null; renderSide(); }
+}
+function unreadView(key, fallback) {
+  const u = UN[key];
+  if (u && u.count > 0) return { desc: u.last, badge: h("span", { class: "badge", "aria-label": u.count + " mensagens não lidas" }, u.count > 99 ? "99+" : String(u.count)) };
+  return { desc: fallback, badge: null };
+}
 /* perfis (foto, bio, status) carregados sob demanda */
 const P = {};
 const watching = new Set();
@@ -188,6 +242,7 @@ function searchUserResults(queryText) {
     .slice(0, 15);
 }
 function renderSide() {
+  syncUnread();
   const queryText = $("search").value.trim();
   const out = [];
 
@@ -209,9 +264,10 @@ function renderSide() {
     }
   } else {
     out.push(secTitle("Canais"));
-    out.push(h("button", { class: "item" + (S.room.type === "global" ? " active" : ""), onclick: () => openRoom({ type: "global", id: "global", title: "Chat global" }) },
+    const gv = unreadView("global", "Todos os usuários");
+    out.push(h("button", { class: "item" + (S.room.type === "global" ? " active" : "") + (gv.badge ? " unread" : ""), onclick: () => openRoom({ type: "global", id: "global", title: "Chat global" }) },
       h("div", { class: "avatar", style: "background:var(--own)" }, iconEl("hash")),
-      h("div", { class: "meta" }, h("div", { class: "title" }, "Chat global"), h("div", { class: "desc" }, "Todos os usuários"))));
+      h("div", { class: "meta" }, h("div", { class: "title" }, "Chat global"), h("div", { class: "desc" }, gv.desc)), gv.badge));
 
     out.push(h("div", { class: "side-section-head" }, secTitle("Grupos", Object.keys(S.groups).length),
       h("button", { class: "btn icon sm ghost", type: "button", title: "Criar grupo", "aria-label": "Criar grupo", onclick: createGroupDialog }, iconEl("plus"))));
@@ -219,9 +275,10 @@ function renderSide() {
     if (!groups.length) out.push(h("div", { class: "empty" }, "Seus grupos aparecerão aqui."));
     for (const group of groups) {
       const active = S.room.type === "group" && S.room.id === group.id;
-      out.push(h("button", { class: "item" + (active ? " active" : ""), onclick: () => openRoom({ type: "group", id: group.id, title: group.name, photo: group.photo }) },
+      const uv = unreadView("g:" + group.id, `${Object.keys(group.members || {}).length} membros`);
+      out.push(h("button", { class: "item" + (active ? " active" : "") + (uv.badge ? " unread" : ""), onclick: () => openRoom({ type: "group", id: group.id, title: group.name, photo: group.photo }) },
         avatar(group.name || "G", { photo: group.photo }),
-        h("div", { class: "meta" }, h("div", { class: "title" }, group.name || "Grupo"), h("div", { class: "desc" }, `${Object.keys(group.members || {}).length} membros`))));
+        h("div", { class: "meta" }, h("div", { class: "title" }, group.name || "Grupo"), h("div", { class: "desc" }, uv.desc)), uv.badge));
     }
 
     const reqs = Object.keys(S.requests);
@@ -244,9 +301,10 @@ function renderSide() {
     for (const uid of fr) {
       const n = S.names[uid] || "usuário";
       const active = S.room.type === "dm" && S.room.uid === uid;
-      out.push(h("button", { class: "item" + (active ? " active" : ""), onclick: () => openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: n }) },
+      const dv = unreadView("d:" + roomIdFor(S.uid, uid), (P[uid] || {}).status || (isOnline(uid) ? "Online" : "Offline"));
+      out.push(h("button", { class: "item" + (active ? " active" : "") + (dv.badge ? " unread" : ""), onclick: () => openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: n }) },
         av(uid, n, { online: isOnline(uid) }),
-        h("div", { class: "meta" }, h("div", { class: "title" }, n), h("div", { class: "desc" }, (P[uid] || {}).status || (isOnline(uid) ? "Online" : "Offline")))));
+        h("div", { class: "meta" }, h("div", { class: "title" }, n), h("div", { class: "desc" }, dv.desc)), dv.badge));
     }
   }
   $("sideScroll").replaceChildren(...out);
@@ -462,8 +520,12 @@ function openRoom(room) {
   if (room.type === "group" && !isGroupMember(room.id)) return toast("Você não tem acesso a este grupo.", "err");
   cancelVoiceDraft();
   typingOff();
+  vpResetAll();
+  const oldKey = roomKey(S.room);
   S.room = room; S.limit = 60; S.msgs = null; S.error = false; S.editing = null;
   S.stick = true; S.lastId = null; S.reply = null; drawReplyBar(); hideMention();
+  if (oldKey !== roomKey(room)) restartUnread(oldKey);
+  if (UN[roomKey(room)]) { UN[roomKey(room)].count = 0; UN[roomKey(room)].last = null; }
   closeDrawer(); hideEmoji();
   renderHeader(); renderSide(); renderComposer();
   subscribeMessages(); subscribeTyping();
@@ -482,6 +544,7 @@ function subscribeMessages() {
     S.msgs = arr; S.error = false;
     if (lastPrev) for (const m of arr) if (m.id > lastPrev && m.userId !== S.uid && !S.blocks[m.userId] && mentionsMe(m.text)) toast(`${m.username} mencionou você`, "info");
     renderMessages();
+    markRead();
   }, (err) => {
     console.error(err);
     if (S.room !== room) return;
@@ -513,15 +576,135 @@ function formatVoiceDuration(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-function attachVoicePlayer(audio, audioData) {
-  // Os clipes curtos ficam no próprio Realtime Database como data URL.
-  // Isso evita depender do Firebase Storage/Blaze.
-  if (typeof audioData !== "string" || !audioData.startsWith("data:audio/")) {
-    audio.disabled = true;
-    audio.replaceWith(h("span", { class: "voice-unavailable" }, "Áudio indisponível"));
-    return;
+/* ---------- Player de voz personalizado ---------- */
+const VP_ICONS = {
+  play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
+  pause: '<path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" stroke="none"/>',
+  vol: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+  low: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>',
+  mute: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>',
+};
+function vpIcon(name) {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${VP_ICONS[name]}</svg>`;
+  return t.content.firstChild;
+}
+let vpVolume = 1;
+try { const v = Number(localStorage.getItem("chat_voice_volume")); if (localStorage.getItem("chat_voice_volume") !== null && v >= 0 && v <= 1) vpVolume = v; } catch (e) { /* ignora */ }
+const vpCache = new Map(); // id da mensagem -> { el, audio, syncVol }
+let vpCurrent = null;
+
+function makeSlider({ vertical = false, label, onInput, onCommit }) {
+  const fill = h("i", { class: "sl-fill" }), thumb = h("i", { class: "sl-thumb" });
+  const el = h("div", { class: "sl" + (vertical ? " v" : ""), role: "slider", tabindex: "0", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100" },
+    h("span", { class: "sl-track" }, fill), thumb);
+  let val = 0, drag = false;
+  const set = (v) => {
+    val = Math.min(1, Math.max(0, Number(v) || 0));
+    const pct = (val * 100) + "%";
+    if (vertical) { fill.style.height = pct; thumb.style.bottom = pct; } else { fill.style.width = pct; thumb.style.left = pct; }
+    el.setAttribute("aria-valuenow", String(Math.round(val * 100)));
+  };
+  const fromEvent = (e) => { const r = el.getBoundingClientRect(); return vertical ? 1 - (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width; };
+  el.addEventListener("pointerdown", (e) => { drag = true; try { el.setPointerCapture(e.pointerId); } catch (x) { /* ignora */ } set(fromEvent(e)); if (onInput) onInput(val); e.preventDefault(); });
+  el.addEventListener("pointermove", (e) => { if (!drag) return; set(fromEvent(e)); if (onInput) onInput(val); });
+  const end = () => { if (!drag) return; drag = false; if (onCommit) onCommit(val); };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+  el.addEventListener("keydown", (e) => {
+    const step = (e.key === "ArrowRight" || e.key === "ArrowUp") ? 0.05 : (e.key === "ArrowLeft" || e.key === "ArrowDown") ? -0.05 : 0;
+    if (!step) return;
+    e.preventDefault(); set(val + step); if (onInput) onInput(val); if (onCommit) onCommit(val);
+  });
+  set(0);
+  return { el, set, get: () => val, dragging: () => drag };
+}
+
+function vpSyncAll() { for (const p of vpCache.values()) p.syncVol(); }
+function vpResetAll() {
+  for (const p of vpCache.values()) { try { p.audio.pause(); } catch (e) { /* ignora */ } }
+  vpCache.clear(); vpCurrent = null;
+}
+document.addEventListener("click", (e) => {
+  document.querySelectorAll(".vp-vol.open").forEach((x) => { if (!x.contains(e.target)) x.classList.remove("open"); });
+});
+
+function voicePlayerFor(m) {
+  const cached = vpCache.get(m.id);
+  if (cached) return cached.el;
+  if (typeof m.audioData !== "string" || !m.audioData.startsWith("data:audio/")) return h("span", { class: "voice-unavailable" }, "Áudio indisponível");
+
+  const audio = new Audio();
+  audio.preload = "metadata";
+  audio.src = m.audioData;
+  const fallback = Number(m.audioDuration) || 0;
+  const dur = () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallback);
+
+  const playBtn = h("button", { class: "vp-play", type: "button", "aria-label": "Reproduzir" }, vpIcon("play"));
+  const time = h("span", { class: "vp-time" }, "0:00 / " + formatVoiceDuration(fallback));
+  const seek = makeSlider({ label: "Posição do áudio", onInput: (v) => { if (dur()) { try { audio.currentTime = v * dur(); } catch (e) { /* ignora */ } paint(); } } });
+  function paint() {
+    const d = dur();
+    if (!seek.dragging()) seek.set(d ? audio.currentTime / d : 0);
+    time.textContent = formatVoiceDuration(audio.currentTime) + " / " + formatVoiceDuration(d);
   }
-  audio.src = audioData;
+
+  const volBtn = h("button", { class: "vp-volbtn", type: "button", "aria-label": "Volume" });
+  const muteBtn = h("button", { class: "vp-mute", type: "button", "aria-label": "Silenciar" });
+  let lastVol = vpVolume || 1;
+  const volSlider = makeSlider({
+    vertical: true, label: "Volume",
+    onInput: (v) => { vpVolume = v; if (v > 0) lastVol = v; vpSyncAll(); },
+    onCommit: () => { try { localStorage.setItem("chat_voice_volume", String(vpVolume)); } catch (e) { /* ignora */ } },
+  });
+  function syncVol() {
+    audio.volume = vpVolume;
+    volSlider.set(vpVolume);
+    const icon = vpVolume === 0 ? "mute" : vpVolume < 0.5 ? "low" : "vol";
+    volBtn.replaceChildren(vpIcon(icon));
+    muteBtn.replaceChildren(vpIcon(vpVolume === 0 ? "vol" : "mute"));
+  }
+  muteBtn.addEventListener("click", () => {
+    vpVolume = vpVolume === 0 ? (lastVol || 1) : 0;
+    vpSyncAll();
+    try { localStorage.setItem("chat_voice_volume", String(vpVolume)); } catch (e) { /* ignora */ }
+  });
+
+  const vol = h("div", { class: "vp-vol" }, volBtn, h("div", { class: "vp-pop" }, volSlider.el, muteBtn));
+  volBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = !vol.classList.contains("open");
+    document.querySelectorAll(".vp-vol.open").forEach((x) => x.classList.remove("open"));
+    if (open) {
+      const box = $("messages").getBoundingClientRect();
+      vol.querySelector(".vp-pop").classList.toggle("down", volBtn.getBoundingClientRect().top - box.top < 150);
+      vol.classList.add("open");
+    }
+  });
+
+  playBtn.addEventListener("click", () => {
+    if (audio.paused) {
+      if (vpCurrent && vpCurrent !== audio) vpCurrent.pause();
+      vpCurrent = audio;
+      audio.play().catch((err) => { console.error(err); toast("Não foi possível reproduzir o áudio.", "err"); });
+    } else audio.pause();
+  });
+  audio.addEventListener("play", () => playBtn.replaceChildren(vpIcon("pause")));
+  audio.addEventListener("pause", () => playBtn.replaceChildren(vpIcon("play")));
+  audio.addEventListener("ended", () => { audio.currentTime = 0; paint(); });
+  audio.addEventListener("timeupdate", paint);
+  audio.addEventListener("loadedmetadata", () => {
+    // clipes gravados pelo navegador vêm sem duração: força o cálculo para a barra funcionar
+    if (audio.duration === Infinity) {
+      audio.currentTime = 1e101;
+      audio.addEventListener("timeupdate", function fix() { audio.removeEventListener("timeupdate", fix); audio.currentTime = 0; paint(); });
+    }
+  });
+
+  const el = h("div", { class: "vp" }, playBtn, h("div", { class: "vp-main" }, seek.el, time), vol);
+  vpCache.set(m.id, { el, audio, syncVol });
+  syncVol();
+  return el;
 }
 
 function msgEl(m, grouped) {
@@ -544,11 +727,9 @@ function msgEl(m, grouped) {
         h("button", { class: "btn sm primary", onclick: save }, "Salvar")));
     setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
   } else if (m.audioData) {
-    const player = h("audio", { class: "voice-player", controls: true, preload: "none", "aria-label": "Mensagem de voz" });
-    attachVoicePlayer(player, m.audioData);
     body = h("div", { class: "voice-message" },
       h("div", { class: "voice-label" }, iconEl("mic"), h("span", null, `Mensagem de voz · ${formatVoiceDuration(m.audioDuration)}`)),
-      player);
+      voicePlayerFor(m));
   } else {
     const md = h("div", { class: "md" });
     md.innerHTML = renderMarkdown(m.text);
@@ -571,7 +752,7 @@ function msgEl(m, grouped) {
     tools);
   // toque em telas sem hover mostra as ferramentas
   row.addEventListener("click", (e) => {
-    if (e.target.closest("button,a,textarea")) return;
+    if (e.target.closest("button,a,textarea,.vp")) return;
     if (e.target.closest(".avatar,.who")) { openProfile(m.userId); return; }
     const was = row.classList.contains("active");
     document.querySelectorAll(".msg.active").forEach((x) => x.classList.remove("active"));
@@ -808,7 +989,7 @@ async function startVoiceRecording() {
   const roomBase = msgBase();
   renderComposer();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (roomBase !== msgBase()) {
       stream.getTracks().forEach((track) => track.stop());
       return;
@@ -816,7 +997,7 @@ async function startVoiceRecording() {
     voiceStream = stream;
     const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"]
       .find((type) => MediaRecorder.isTypeSupported(type));
-    const recorderOptions = { audioBitsPerSecond: 16000 }; // voz compactada para economizar a cota do banco
+    const recorderOptions = { audioBitsPerSecond: 32000 }; // Opus 32 kbps: voz clara, 30 s ≈ 120 KB (cabe no limite de 160 KB)
     if (mimeType) recorderOptions.mimeType = mimeType;
     voiceRecorder = new MediaRecorder(stream, recorderOptions);
     voiceChunks = [];
@@ -1251,6 +1432,8 @@ onValue(ref(db, `settings/${S.uid}/appearance`), (snap) => {
   S.appearance = copyAppearance(snap.val() || DEFAULT_APPEARANCE);
   applyThemeColors(S.appearance);
 });
+document.addEventListener("visibilitychange", markRead);
+window.addEventListener("focus", markRead);
 watchUserGroups();
 watchProfile(S.uid);
 const openPeer = () => { if (S.room.type === "dm") openProfile(S.room.uid); };
