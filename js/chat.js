@@ -11,6 +11,12 @@ import { initExtras } from "./extras.js";
 const $ = (id) => document.getElementById(id);
 hydrateIcons();
 
+// convite por link: guarda o código (sobrevive ao login) e limpa a URL
+try {
+  const j = new URLSearchParams(location.search).get("join");
+  if (/^[a-z0-9]{12}$/.test(j || "")) { localStorage.setItem("chat_join", j); history.replaceState(null, "", location.pathname); }
+} catch (e) { /* ignora */ }
+
 const { user, profile } = await loadSession();
 
 const S = {
@@ -90,6 +96,8 @@ const LOG_TEXT = {
   promote: (l) => `promoveu ${l.targetName || "alguém"} a administrador`,
   demote: (l) => `removeu ${l.targetName || "alguém"} dos administradores`,
   slowmode: (l) => `alterou o modo lento: ${l.detail || ""}`,
+  invite: (l) => `criou um link de convite (${l.detail || ""})`,
+  invite_off: () => "desativou o link de convite",
   delete_message: (l) => `apagou uma mensagem de ${l.targetName || "alguém"}: "${l.detail || ""}"`,
 };
 const SLOW_OPTIONS = [[0, "Desligado"], [5, "5 segundos"], [10, "10 segundos"], [30, "30 segundos"], [60, "1 minuto"], [300, "5 minutos"], [900, "15 minutos"], [3600, "1 hora"]];
@@ -103,7 +111,7 @@ const roomPath = (r) => (r.type === "global" ? "messages" : r.type === "group" ?
 const readStoreKey = (k) => `chat_read_${S.uid}_${k}`;
 function getRead(k) { try { return localStorage.getItem(readStoreKey(k)); } catch (e) { return null; } }
 function setRead(k, id) { try { localStorage.setItem(readStoreKey(k), id); } catch (e) { /* ignora */ } }
-const previewOf = (m) => `${m.username || "?"}: ${m.audioData ? "🎙️ Mensagem de voz" : String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 80)}`;
+const previewOf = (m) => `${m.username || "?"}: ${m.audioData ? "🎙️ Mensagem de voz" : m.poll ? "📊 " + String(m.text || "").slice(0, 60) : String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 80)}`;
 
 function startUnread(u) {
   if (u.off) { u.off(); u.off = null; }
@@ -189,9 +197,13 @@ function openByKey(k) {
 }
 function tryPendingOpen() { if (pendingOpen && openByKey(pendingOpen)) { pendingOpen = null; } }
 
-async function systemNotify(title, body, key) {
+async function systemNotify(title, body, key, icon) {
   if (!("Notification" in window) || Notification.permission !== "granted") return;
-  const opts = { body, tag: key, renotify: true, icon: "icons/icon-192.png", badge: "icons/icon-192.png", data: { key, url: "/chat.html?open=" + encodeURIComponent(key) } };
+  const opts = {
+    body, tag: key, renotify: true, icon: icon || "icons/icon-192.png", badge: "icons/badge-96.png",
+    vibrate: [120, 60, 120], timestamp: Date.now(),
+    data: { key, url: "/chat.html?open=" + encodeURIComponent(key) },
+  };
   try {
     const reg = navigator.serviceWorker && (await navigator.serviceWorker.ready);
     if (reg) return await reg.showNotification(title, opts);
@@ -208,7 +220,7 @@ function notifyIncoming(k, room, fresh) {
   const who = room.type === "dm" ? "" : (last.username || "?") + ": ";
   const body = fresh.length > 1 ? `${fresh.length} novas mensagens · ${who}${what}` : who + what;
   if (document.visibilityState === "visible") toast(`${title} — ${body}`, "info", 5000, () => openByKey(k));
-  else systemNotify(title, body, k);
+  else systemNotify(title, body, k, room.type === "dm" ? (P[last.userId] || {}).photo : (room.type === "group" ? (S.groups[room.id] || {}).photo : null));
 }
 
 function openMuteDialog() {
@@ -593,6 +605,7 @@ function openGroupSettings(groupId) {
   const slowSelect = h("select", { class: "input" }, ...SLOW_OPTIONS.map(([v, l]) => h("option", { value: String(v) }, l)));
   slowSelect.value = String(Number(group.settings && group.settings.slowMode) || 0);
   const message = h("div", { class: "form-msg", role: "alert" });
+  const inviteBox = h("div", { class: "invite-box" });
   const close = () => overlay.remove();
   const save = h("button", { class: "btn primary", type: "button" }, "Salvar configurações");
   const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } },
@@ -603,6 +616,7 @@ function openGroupSettings(groupId) {
       h("div", { class: "field" }, h("label", null, "Nome do grupo"), nameInput),
       h("div", { class: "field" }, h("label", null, "Modo lento (tempo mínimo entre mensagens de cada membro)"), slowSelect,
         h("span", { class: "hint" }, "Administradores não são limitados.")),
+      h("div", { class: "sec-title" }, "Link de convite"), inviteBox,
       h("div", { class: "sec-title" }, "Membros e administradores"), membersBox,
       h("div", { class: "field" }, h("label", null, "Adicionar um amigo"), h("div", { class: "group-add-row" }, addSelect,
         h("button", { class: "btn sm", type: "button", id: "addGroupMemberBtn" }, "Adicionar"))),
@@ -691,6 +705,38 @@ function openGroupSettings(groupId) {
       console.error(e); message.textContent = "Não foi possível salvar. Confira as regras do Realtime Database."; save.disabled = false;
     }
   });
+  const linkFor = (code) => `${location.origin}/chat.html?join=${code}`;
+  const expSelect = h("select", { class: "input" }, h("option", { value: "1" }, "Expira em 1 dia"), h("option", { value: "7" }, "Expira em 7 dias"), h("option", { value: "0" }, "Nunca expira"));
+  expSelect.value = "7";
+  async function changeInvite(make) {
+    const upd = {};
+    if (group.inviteCode) upd[`groupInvites/${group.inviteCode}`] = null;
+    let code = null;
+    if (make) {
+      const days = Number(expSelect.value) || 0;
+      const chars = "abcdefghjkmnpqrstuvwxyz23456789", rnd = crypto.getRandomValues(new Uint8Array(12));
+      code = Array.from(rnd, (n) => chars[n % chars.length]).join("");
+      const inv = { groupId, groupName: group.name || "Grupo", by: S.uid, byName: S.name, at: serverTimestamp() };
+      if (days) inv.exp = Date.now() + S.offset + days * 86400000;
+      upd[`groupInvites/${code}`] = inv;
+      addLog(upd, groupId, "invite", { detail: days ? `${days} dia(s)` : "sem validade" });
+    } else addLog(upd, groupId, "invite_off");
+    upd[`groups/${groupId}/inviteCode`] = code;
+    try { await update(ref(db), upd); group.inviteCode = code || undefined; drawInvite(); }
+    catch (e) { console.error(e); message.textContent = "Não foi possível alterar o convite. Publique as regras novas."; }
+  }
+  function drawInvite() {
+    const code = group.inviteCode;
+    if (!code) { inviteBox.replaceChildren(h("div", { class: "hint" }, "Quem tiver o link entra no grupo."), expSelect,
+      h("button", { class: "btn sm primary", type: "button", onclick: () => changeInvite(true) }, "Criar link de convite")); return; }
+    const link = h("input", { class: "input", readonly: true, value: linkFor(code) });
+    link.addEventListener("focus", () => link.select());
+    inviteBox.replaceChildren(link, h("div", { class: "btns", style: "justify-content:flex-start;margin-top:8px" },
+      h("button", { class: "btn sm primary", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(link.value); toast("Link copiado.", "ok"); } catch (e) { link.select(); } } }, "Copiar link"),
+      h("button", { class: "btn sm", type: "button", onclick: () => changeInvite(true) }, "Gerar novo"),
+      h("button", { class: "btn sm danger", type: "button", onclick: () => changeInvite(false) }, "Desativar")), expSelect);
+  }
+  drawInvite();
   refreshAddSelect(); drawMembers(); document.body.append(overlay); nameInput.focus();
 }
 
@@ -750,6 +796,7 @@ function openRoom(room) {
 function subscribeMessages() {
   if (S.unsubMsgs) S.unsubMsgs();
   const room = S.room;
+  subscribeRoomExtras();
   renderMessages();
   S.unsubMsgs = onValue(query(ref(db, msgBase()), limitToLast(S.limit)), (snap) => {
     if (S.room !== room) return;
@@ -941,6 +988,11 @@ function msgEl(m, grouped) {
         h("button", { class: "btn sm", onclick: () => { S.editing = null; renderMessages(); } }, "Cancelar"),
         h("button", { class: "btn sm primary", onclick: save }, "Salvar")));
     setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+  } else if (m.poll && typeof m.poll === "object") {
+    const wrap = h("div", { class: "poll" });
+    pollEls.set(m.id, { el: wrap, m });
+    fillPoll(wrap, m);
+    body = wrap;
   } else if (m.audioData) {
     body = h("div", { class: "voice-message" },
       h("div", { class: "voice-label" }, iconEl("mic"), h("span", null, `Mensagem de voz · ${formatVoiceDuration(m.audioDuration)}`)),
@@ -954,7 +1006,8 @@ function msgEl(m, grouped) {
 
   const tools = S.editing !== m.id ? h("div", { class: "tools" },
     !S.muted ? h("button", { class: "btn icon sm ghost", title: "Responder", "aria-label": "Responder", onclick: () => startReply(m) }, "↩") : null,
-    own && !m.audioData ? h("button", { class: "btn icon sm ghost", title: "Editar", "aria-label": "Editar", onclick: () => { S.editing = m.id; renderMessages(); } }, iconEl("edit")) : null,
+    own && !m.audioData && !m.poll ? h("button", { class: "btn icon sm ghost", title: "Editar", "aria-label": "Editar", onclick: () => { S.editing = m.id; renderMessages(); } }, iconEl("edit")) : null,
+    canPin() ? h("button", { class: "btn icon sm ghost", title: S.pins && S.pins[m.id] ? "Desafixar" : "Fixar", "aria-label": "Fixar", onclick: () => (S.pins && S.pins[m.id] ? unpin(m.id) : pinMsg(m)) }, iconEl("pin")) : null,
     !own ? h("button", { class: "btn icon sm ghost", title: "Denunciar", "aria-label": "Denunciar", onclick: () => openReport(m) }, iconEl("flag")) : null,
     canDelete ? h("button", { class: "btn icon sm ghost danger", title: "Apagar", "aria-label": "Apagar", onclick: () => deleteMsg(m) }, iconEl("trash")) : null) : null;
 
@@ -1079,8 +1132,134 @@ async function deleteMsg(m) {
       addLog(upd, S.room.id, "delete_message", { target: m.userId, targetName: m.username || S.names[m.userId] || "?", detail: snippet(m.text).slice(0, 60) });
       await update(ref(db), upd);
     } else await remove(ref(db, `${msgBase()}/${m.id}`));
+    if (S.pins && S.pins[m.id] && canPin()) unpin(m.id, true);
   } catch (e) { console.error(e); toast(errText(e), "err"); }
 }
+
+/* =====================  Mensagens fixadas e enquetes  ===================== */
+S.pins = {}; S.votes = {};
+const pollEls = new Map();
+let exKey = null, exUnsubs = [];
+const pinPath = () => (S.room.type === "global" ? "globalPins" : `groupPins/${S.room.id}`);
+const votePath = () => (S.room.type === "global" ? "pollVotes/global" : `pollVotes/group/${S.room.id}`);
+const canPin = () => (S.room.type === "global" ? S.isAdmin : S.room.type === "group" && isGroupAdmin(S.room.id));
+function subscribeRoomExtras() {
+  const r = S.room, k = roomKey(r);
+  if (k === exKey) return;
+  exKey = k; exUnsubs.forEach((f) => f()); exUnsubs = [];
+  S.pins = {}; S.votes = {}; pollEls.clear(); drawPins();
+  if (r.type === "dm") return;
+  exUnsubs.push(onValue(ref(db, pinPath()), (s) => { if (roomKey(S.room) !== k) return; S.pins = s.val() || {}; drawPins(); renderMessages(); }, () => {}));
+  exUnsubs.push(onValue(ref(db, votePath()), (s) => { if (roomKey(S.room) !== k) return; S.votes = s.val() || {}; refreshPolls(); }, () => {}));
+}
+async function pinMsg(m) {
+  if (Object.keys(S.pins || {}).length >= 10) return toast("Limite de 10 mensagens fixadas. Desafixe alguma antes.", "err");
+  try {
+    await set(ref(db, `${pinPath()}/${m.id}`), { userId: m.userId, username: m.username || S.names[m.userId] || "?",
+      text: m.audioData ? "🎙️ Mensagem de voz" : m.poll ? "📊 " + String(m.text || "").slice(0, 100) : String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 120),
+      at: serverTimestamp(), by: S.uid });
+    toast("Mensagem fixada.", "ok");
+  } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+async function unpin(id, quiet) {
+  try { await remove(ref(db, `${pinPath()}/${id}`)); if (!quiet) toast("Mensagem desafixada.", "ok"); }
+  catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+const pinList = () => Object.entries(S.pins || {}).map(([id, p]) => ({ id, ...p })).sort((a, b) => (b.at || 0) - (a.at || 0));
+function drawPins() {
+  const bar = $("pinBar"), list = pinList();
+  bar.hidden = !list.length;
+  if (!list.length) return bar.replaceChildren();
+  const top = list[0];
+  bar.replaceChildren(iconEl("pin"),
+    h("button", { class: "pin-main", type: "button", onclick: () => jumpTo(top.id) }, h("b", null, "Fixada · " + top.username), h("span", null, top.text)),
+    list.length > 1 ? h("button", { class: "btn sm ghost", type: "button", onclick: openPinList }, "Ver todas (" + list.length + ")") : null,
+    canPin() ? h("button", { class: "btn icon sm ghost", type: "button", title: "Desafixar", "aria-label": "Desafixar", onclick: () => unpin(top.id) }, iconEl("x")) : null);
+}
+function openPinList() {
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
+  const rows = pinList().map((p) => h("div", { class: "log-row pin-row" },
+    h("button", { class: "pin-main", type: "button", onclick: () => { close(); jumpTo(p.id); } }, h("b", null, p.username), h("span", null, p.text)),
+    canPin() ? h("button", { class: "btn icon sm ghost danger", type: "button", "aria-label": "Desafixar", onclick: () => { unpin(p.id); close(); } }, iconEl("x")) : null));
+  const ov = h("div", { class: "overlay", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true" }, h("h3", null, "Mensagens fixadas"), h("div", { class: "group-log" }, rows),
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Fechar"))));
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(ov);
+}
+
+// enquetes
+function pollOptions(m) { const o = m.poll && m.poll.options; return Array.isArray(o) ? o.filter((x) => x != null) : Object.values(o || {}); }
+function fillPoll(el, m) {
+  const opts = pollOptions(m), votes = S.votes[m.id] || {};
+  const counts = opts.map(() => 0);
+  let total = 0;
+  for (const v of Object.values(votes)) { const i = Number(v); if (counts[i] !== undefined) { counts[i]++; total++; } }
+  const mine = votes[S.uid] !== undefined ? Number(votes[S.uid]) : -1;
+  const closed = m.poll.closed === true;
+  const canClose = m.userId === S.uid || canPin();
+  el.replaceChildren(
+    h("div", { class: "poll-q" }, "📊 " + (m.text || "")),
+    ...opts.map((t, i) => {
+      const pct = total ? Math.round((counts[i] / total) * 100) : 0;
+      return h("button", { class: "poll-opt" + (mine === i ? " mine" : ""), type: "button", disabled: closed || S.muted || null, onclick: () => votePoll(m, i, mine) },
+        h("span", { class: "poll-fill", style: `width:${pct}%` }),
+        h("span", { class: "poll-t" }, (mine === i ? "✓ " : "") + t),
+        h("span", { class: "poll-n" }, `${counts[i]} · ${pct}%`));
+    }),
+    h("div", { class: "poll-foot" }, h("span", null, `${total} ${total === 1 ? "voto" : "votos"}${closed ? " · Encerrada" : ""}`),
+      canClose && !closed ? h("button", { class: "btn sm ghost", type: "button", onclick: () => closePoll(m) }, "Encerrar") : null));
+}
+function refreshPolls() {
+  for (const [id, e] of pollEls) { if (!e.el.isConnected) pollEls.delete(id); else fillPoll(e.el, e.m); }
+}
+async function votePoll(m, i, mine) {
+  try {
+    const r = ref(db, `${votePath()}/${m.id}/${S.uid}`);
+    if (mine === i) await remove(r); else await set(r, String(i));
+  } catch (e) { console.error(e); toast("Não foi possível votar. Essa enquete pode ter sido encerrada.", "err"); }
+}
+async function closePoll(m) {
+  if (!(await confirmDialog({ title: "Encerrar enquete?", text: "Ninguém mais poderá votar.", ok: "Encerrar" }))) return;
+  try { await set(ref(db, `${msgBase()}/${m.id}/poll/closed`), true); } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+async function sendPoll(q, options) {
+  if (slowBlocked()) return false;
+  const base = msgBase(), data = { userId: S.uid, username: S.name, text: q, timestamp: serverTimestamp(), poll: { options } };
+  try {
+    const id = push(ref(db, base)).key;
+    if (S.room.type === "group") await update(ref(db), { [`${base}/${id}`]: data, [`groupLast/${S.room.id}/${S.uid}`]: serverTimestamp() });
+    else await update(ref(db), { [`${base}/${id}`]: data, [`globalLast/${S.uid}`]: serverTimestamp() });
+    S.stick = true; return true;
+  } catch (e) { console.error(e); toast(S.muted ? "Você está silenciado." : errText(e), "err"); return false; }
+}
+function openPollDialog() {
+  if (document.querySelector(".poll-dlg")) return;
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
+  const q = h("input", { class: "input", maxlength: "120", placeholder: "Pergunta da enquete", autocomplete: "off" });
+  const box = h("div", { class: "poll-inputs" });
+  const add = h("button", { class: "btn sm", type: "button" }, "Adicionar opção");
+  const addOpt = () => { box.append(h("input", { class: "input", maxlength: "50", placeholder: "Opção " + (box.children.length + 1), autocomplete: "off" })); add.hidden = box.children.length >= 6; };
+  add.addEventListener("click", addOpt); addOpt(); addOpt();
+  const msg = h("div", { class: "form-msg", role: "alert" });
+  const go = h("button", { class: "btn primary", type: "button" }, "Criar enquete");
+  go.addEventListener("click", async () => {
+    const question = q.value.trim(), options = [...box.children].map((i) => i.value.trim()).filter(Boolean);
+    if (!question) return (msg.textContent = "Escreva a pergunta.");
+    if (options.length < 2) return (msg.textContent = "Coloque pelo menos 2 opções.");
+    go.disabled = true;
+    if (await sendPoll(question, options)) close(); else go.disabled = false;
+  });
+  const ov = h("div", { class: "overlay poll-dlg", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true" }, h("h3", null, "Nova enquete"),
+      h("div", { class: "field" }, q), box, h("div", { style: "margin:8px 0" }, add), msg,
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancelar"), go)));
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(ov); q.focus();
+}
+$("pollBtn").addEventListener("click", openPollDialog);
 
 /* =====================  Perfil (modal) e relações  ===================== */
 let pm = null;
@@ -1256,6 +1435,8 @@ function renderComposer() {
   const slowWait = slowRemaining() > 0;
   $("sendBtn").disabled = off || voiceLocked || slowWait;
   $("emojiBtn").disabled = off || voiceLocked;
+  $("pollBtn").hidden = S.room.type === "dm";
+  $("pollBtn").disabled = off || voiceLocked;
   $("voiceBtn").disabled = off || sendingVoice || voiceRequestPending || (!!voicePendingBlob && !recording);
   $("voiceCancel").disabled = sendingVoice;
   $("voiceSend").disabled = off || sendingVoice || !voicePendingBlob || slowWait;
@@ -1832,4 +2013,25 @@ setTimeout(() => {
   } catch (e) { /* ignora */ }
 }, 5000);
 
+async function handleJoin() {
+  let code = null;
+  try { code = localStorage.getItem("chat_join"); if (code) localStorage.removeItem("chat_join"); } catch (e) { /* ignora */ }
+  if (!code) return;
+  try {
+    const inv = (await get(ref(db, `groupInvites/${code}`))).val();
+    if (!inv || (inv.exp && inv.exp < Date.now() + S.offset)) return toast("Convite inválido ou expirado.", "err");
+    const gid = inv.groupId, key = "g:" + gid;
+    const already = (await get(ref(db, `userGroups/${S.uid}/${gid}`))).val() === true;
+    if (!already) {
+      if (!(await confirmDialog({ title: `Entrar no grupo "${inv.groupName}"?`, text: `Convite de ${inv.byName || "um administrador"}.`, ok: "Entrar" }))) return;
+      await update(ref(db), { [`groups/${gid}/members/${S.uid}`]: true, [`joinCodes/${S.uid}/${gid}`]: code });
+      await set(ref(db, `userGroups/${S.uid}/${gid}`), true);
+      remove(ref(db, `joinCodes/${S.uid}/${gid}`)).catch(() => {});
+      toast(`Você entrou em "${inv.groupName}".`, "ok");
+    }
+    let tries = 0;
+    const t = setInterval(() => { if (openByKey(key) || ++tries > 20) clearInterval(t); }, 300);
+  } catch (e) { console.error(e); toast("Não foi possível entrar no grupo.", "err"); }
+}
+handleJoin();
 initExtras({ S, openRoom, jumpTo, loadMore, slowTick, renderComposer, openNotifyDialog, openMuteDialog, openAppearanceDialog });

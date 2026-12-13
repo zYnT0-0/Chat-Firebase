@@ -668,3 +668,28 @@ html { background: var(--bg); }
 .preset:hover { background: var(--surface-3); border-color: var(--accent); }
 .preset-sw { width: 34px; height: 34px; border-radius: 50%; }
 @media (max-width: 520px) { .preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* avisos no topo do app */
+.toasts { bottom: auto; right: auto; left: 50%; transform: translateX(-50%); top: calc(74px + env(safe-area-inset-top)); align-items: stretch; }
+@media (max-width: 860px) { .toasts { top: calc(70px + env(safe-area-inset-top)); } }
+
+.invite-box { display: grid; gap: 8px; margin-bottom: 10px; }
+
+/* fixadas e enquetes */
+.pin-bar { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: var(--surface); flex: none; }
+.pin-bar > svg { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.pin-main { display: flex; flex-direction: column; flex: 1; min-width: 0; border: 0; background: none; color: var(--text); text-align: left; padding: 2px 0; }
+.pin-main b { font-size: 12px; color: var(--accent); }
+.pin-main span { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pin-row { display: flex; align-items: center; gap: 8px; }
+.poll { display: grid; gap: 6px; min-width: min(280px, 64vw); }
+.poll-q { font-weight: 700; margin-bottom: 2px; }
+.poll-opt { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px; overflow: hidden; width: 100%; padding: 8px 10px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 10px; background: transparent; color: inherit; text-align: left; }
+.poll-opt:disabled { cursor: default; opacity: .9; }
+.poll-opt.mine { border-color: currentColor; }
+.poll-fill { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, currentColor 18%, transparent); transition: width .25s; }
+.poll-t, .poll-n { position: relative; }
+.poll-n { font-size: 12px; opacity: .8; white-space: nowrap; }
+.poll-foot { display: flex; align-items: center; justify-content: space-between; font-size: 12px; opacity: .85; }
+.poll-foot .btn { color: inherit; }
+.poll-inputs { display: grid; gap: 8px; }
