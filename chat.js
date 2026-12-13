@@ -1,0 +1,1447 @@
+import {
+  db, ref, set, push, update, remove, get, onValue, query, limitToLast,
+  onDisconnect, serverTimestamp, loadSession, guardSession, logout, orderByKey, startAfter
+} from "./firebase.js";
+import {
+  h, hue, hydrateIcons, iconEl, avatar, toast, confirmDialog, toggleTheme,
+  timeHM, dayKey, dayLabel, renderMarkdown, resizeImage, applyThemeColors
+} from "./ui.js";
+
+const $ = (id) => document.getElementById(id);
+hydrateIcons();
+
+const { user, profile } = await loadSession();
+
+const S = {
+  uid: user.uid,
+  name: profile.username,
+  isAdmin: false,
+  muted: !!profile.isBlocked,
+  connected: false,
+  byName: {},          // username -> uid
+  names: {},           // uid -> username
+  status: {},          // uid -> {state, last_changed}
+  friends: {},         // uid -> true
+  requests: {},        // fromUid -> {from, at}
+  sent: new Set(),     // pedidos enviados nesta sessão
+  reply: null,         // mensagem sendo respondida
+  blocks: {},          // uid -> true (quem eu bloqueei)
+  groups: {},          // groupId -> metadados dos grupos dos quais participo
+  userGroupIds: {},     // groupId -> true
+  groupUnsubs: {},     // listeners de metadados de grupos
+  appearance: { dark: { primary: "#5865f2", secondary: "#4752c4" }, light: { primary: "#5865f2", secondary: "#4752c4" } },
+  room: { type: "global", id: "global", title: "Chat global" },
+  limit: 60,
+  msgs: null,          // null = carregando
+  error: false,
+  editing: null,
+  stick: true,         // rolar até o fim no próximo render
+  anchor: false,       // manter posição (carregar mais antigas)
+  lastId: null,
+  unsubMsgs: null,
+  unsubTyping: null,
+};
+
+const isOnline = (uid) => !!(S.status[uid] && S.status[uid].state === "online");
+const msgBase = () => S.room.type === "global" ? "messages" : S.room.type === "group" ? `groupMessages/${S.room.id}` : `privateMessages/${S.room.id}/messages`;
+const typingBase = () => S.room.type === "global" ? "typing/global" : S.room.type === "group" ? `groupTyping/${S.room.id}` : `privateMessages/${S.room.id}/typing`;
+const isGroupMember = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].members && S.groups[groupId].members[uid]);
+const isGroupAdmin = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].admins && S.groups[groupId].admins[uid]);
+const roomIdFor = (a, b) => [a, b].sort().join("_");
+
+/* =====================  Não lidas (estilo Discord)  ===================== */
+// Guarda só a última mensagem lida de cada conversa neste navegador (grátis, sem escrita no banco).
+const UN = {}; // chave da conversa -> { room, count, last, off }
+const roomKey = (r) => (r.type === "global" ? "global" : r.type === "group" ? "g:" + r.id : "d:" + r.id);
+const roomPath = (r) => (r.type === "global" ? "messages" : r.type === "group" ? `groupMessages/${r.id}` : `privateMessages/${r.id}/messages`);
+const readStoreKey = (k) => `chat_read_${S.uid}_${k}`;
+function getRead(k) { try { return localStorage.getItem(readStoreKey(k)); } catch (e) { return null; } }
+function setRead(k, id) { try { localStorage.setItem(readStoreKey(k), id); } catch (e) { /* ignora */ } }
+const previewOf = (m) => `${m.username || "?"}: ${m.audioData ? "🎙️ Mensagem de voz" : String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 80)}`;
+
+function startUnread(u) {
+  if (u.off) { u.off(); u.off = null; }
+  const k = roomKey(u.room), base = roomPath(u.room), lastRead = getRead(k);
+  const q = lastRead
+    ? query(ref(db, base), orderByKey(), startAfter(lastRead), limitToLast(100))
+    : query(ref(db, base), limitToLast(1));
+  u.off = onValue(q, (snap) => {
+    const arr = [];
+    snap.forEach((c) => { arr.push({ id: c.key, ...c.val() }); });
+    if (!lastRead) { // primeira vez neste navegador: tudo que já existe conta como lido
+      setRead(k, arr.length ? arr[arr.length - 1].id : "-");
+      return startUnread(u);
+    }
+    const before = u.count + "|" + u.last;
+    if (roomKey(S.room) === k) { u.count = 0; u.last = null; }
+    else {
+      const inc = arr.filter((m) => m.userId !== S.uid && !S.blocks[m.userId]);
+      u.count = inc.length;
+      u.last = inc.length ? previewOf(inc[inc.length - 1]) : null;
+    }
+    if (before !== u.count + "|" + u.last) renderSide();
+  }, () => { u.count = 0; u.last = null; });
+}
+function restartUnread(k) { const u = UN[k]; if (u) { u.count = 0; u.last = null; startUnread(u); } }
+function syncUnread() {
+  const want = new Map([["global", { type: "global", id: "global" }]]);
+  for (const id of Object.keys(S.groups)) want.set("g:" + id, { type: "group", id });
+  for (const uid of Object.keys(S.friends)) { const id = roomIdFor(S.uid, uid); want.set("d:" + id, { type: "dm", id }); }
+  for (const [k, r] of want) if (!UN[k]) { UN[k] = { room: r, count: 0, last: null, off: null }; startUnread(UN[k]); }
+  for (const k of Object.keys(UN)) if (!want.has(k)) { if (UN[k].off) UN[k].off(); delete UN[k]; }
+}
+function markRead() {
+  if (document.visibilityState !== "visible" || !S.msgs || !S.msgs.length) return;
+  const k = roomKey(S.room);
+  setRead(k, S.msgs[S.msgs.length - 1].id);
+  const u = UN[k];
+  if (u && (u.count || u.last)) { u.count = 0; u.last = null; renderSide(); }
+}
+function unreadView(key, fallback) {
+  const u = UN[key];
+  if (u && u.count > 0) return { desc: u.last, badge: h("span", { class: "badge", "aria-label": u.count + " mensagens não lidas" }, u.count > 99 ? "99+" : String(u.count)) };
+  return { desc: fallback, badge: null };
+}
+/* perfis (foto, bio, status) carregados sob demanda */
+const P = {};
+const watching = new Set();
+let profTimer = null;
+function watchProfile(uid) {
+  if (!uid || watching.has(uid)) return;
+  watching.add(uid);
+  onValue(ref(db, `profiles/${uid}`), (s) => {
+    P[uid] = s.val() || {};
+    clearTimeout(profTimer);
+    profTimer = setTimeout(() => { renderSide(); renderHeader(); renderMe(); if (!S.editing) renderMessages(); }, 60);
+  }, () => {});
+}
+const av = (uid, name, opts = {}) => { watchProfile(uid); return avatar(name, { ...opts, photo: (P[uid] || {}).photo }); };
+
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+function bannerStyle(color, hh) {
+  if (typeof color === "string" && COLOR_RE.test(color)) return `background:linear-gradient(135deg,${color},color-mix(in srgb,${color} 55%,#000))`;
+  return `background:linear-gradient(135deg,hsl(${hh} 65% 45%),hsl(${(hh + 60) % 360} 65% 35%))`;
+}
+
+/* menções (@usuario) */
+const MENTION_RE = /(^|[^a-z0-9_])@([a-z0-9_]{3,20})\b/gi;
+const mentionsMe = (text) => new RegExp("(^|[^a-z0-9_])@" + S.name + "\\b", "i").test(String(text || ""));
+function decorateMentions(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement && n.parentElement.closest("a,code,pre") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const n of nodes) {
+    const text = n.nodeValue;
+    MENTION_RE.lastIndex = 0;
+    let last = 0, m, frag = null;
+    while ((m = MENTION_RE.exec(text))) {
+      const name = m[2].toLowerCase();
+      if (!S.byName[name]) continue;
+      if (!frag) frag = document.createDocumentFragment();
+      const start = m.index + m[1].length;
+      frag.append(text.slice(last, start));
+      frag.append(h("span", { class: "mention" + (name === S.name ? " me" : "") }, "@" + m[2]));
+      last = start + 1 + m[2].length;
+    }
+    if (frag) { frag.append(text.slice(last)); n.replaceWith(frag); }
+  }
+}
+
+const errText = (e) => (e && /permission_denied/i.test(e.code + e.message) ? "Sem permissão para essa ação." : "Algo deu errado. Tente novamente.");
+
+/* =====================  Cabeçalho / sidebar  ===================== */
+function renderMe() {
+  $("me").replaceChildren(
+    av(S.uid, S.name, { online: S.connected }),
+    h("div", { style: "min-width:0" },
+      h("div", { class: "name" }, S.name),
+      h("div", { class: "state" }, S.connected ? "Online" : "Conectando...")
+    )
+  );
+}
+
+function renderConn() {
+  const c = $("conn");
+  c.className = "conn " + (S.connected ? "on" : "off");
+  c.lastChild.textContent = S.connected ? "Conectado" : "Sem conexão";
+  renderMe();
+}
+
+function renderHeader() {
+  const r = S.room;
+  const settingsBtn = $("groupSettingsBtn");
+  if (settingsBtn) settingsBtn.hidden = r.type !== "group" || !isGroupAdmin(r.id);
+  if (r.type === "global") {
+    const n = Object.values(S.status).filter((st) => st && st.state === "online").length;
+    $("roomTitle").textContent = "Chat global";
+    $("roomSub").textContent = `${n} online agora`;
+    $("roomAvatar").replaceChildren(h("div", { class: "avatar", style: "background:var(--own)" }, iconEl("hash")));
+    document.title = "Chat global";
+  } else if (r.type === "group") {
+    const g = S.groups[r.id] || r.group || {};
+    const members = Object.keys(g.members || {}).length;
+    const name = g.name || r.title || "Grupo";
+    $("roomTitle").textContent = name;
+    $("roomSub").textContent = `Grupo · ${members} ${members === 1 ? "membro" : "membros"}`;
+    $("roomAvatar").replaceChildren(avatar(name, { photo: g.photo || r.photo }));
+    document.title = name + " — Chat";
+  } else {
+    $("roomTitle").textContent = r.title;
+    const st = (P[r.uid] || {}).status;
+    $("roomSub").textContent = (isOnline(r.uid) ? "Online" : "Offline") + (st ? " · " + st : "");
+    $("roomAvatar").replaceChildren(av(r.uid, r.title, { online: isOnline(r.uid) }));
+    document.title = r.title + " — Chat";
+  }
+}
+
+function secTitle(text, count) {
+  return h("div", { class: "sec-title" }, h("span", null, text), count != null ? h("span", { class: "count" }, count) : null);
+}
+
+function normalizeSearch(value) {
+  return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9_]/g, "");
+}
+function editDistance(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0]; row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const old = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = old;
+    }
+  }
+  return row[b.length];
+}
+function userMatchScore(name, queryText) {
+  const n = normalizeSearch(name), q = normalizeSearch(queryText);
+  if (!q) return null;
+  if (n === q) return 0;
+  if (n.startsWith(q)) return 1;
+  const at = n.indexOf(q);
+  if (at >= 0) return 3 + at;
+  if (q.length >= 3) {
+    let best = Infinity;
+    const min = Math.max(1, q.length - 1), max = q.length + 1;
+    for (let len = min; len <= max; len++) {
+      for (let i = 0; i <= n.length - len; i++) best = Math.min(best, editDistance(q, n.slice(i, i + len)));
+    }
+    const limit = q.length <= 4 ? 1 : 2;
+    if (best <= limit) return 12 + best;
+  }
+  return null;
+}
+function searchUserResults(queryText) {
+  return Object.entries(S.byName)
+    .filter(([, uid]) => uid !== S.uid)
+    .map(([name, uid]) => ({ name, uid, score: userMatchScore(name, queryText) }))
+    .filter((x) => x.score !== null)
+    .sort((a, b) => a.score - b.score || Number(isOnline(b.uid)) - Number(isOnline(a.uid)) || a.name.localeCompare(b.name))
+    .slice(0, 15);
+}
+function renderSide() {
+  syncUnread();
+  const queryText = $("search").value.trim();
+  const out = [];
+
+  if (queryText.length) {
+    const found = searchUserResults(queryText);
+    out.push(secTitle("Usuários", found.length));
+    if (!found.length) out.push(h("div", { class: "empty" }, "Nenhum usuário encontrado. Tente outra grafia."));
+    else if (found.some((x) => x.score >= 12)) out.push(h("div", { class: "search-hint" }, "Incluímos sugestões com grafia parecida."));
+    for (const { name, uid, score } of found) {
+      let action;
+      if (S.friends[uid]) action = h("button", { class: "btn sm", onclick: () => { $("search").value = ""; renderSide(); openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: name }); } }, "Conversar");
+      else if (S.sent.has(uid)) action = h("span", { class: "pill ok" }, "Enviado");
+      else action = h("button", { class: "btn sm primary", onclick: () => sendRequest(uid) }, "Adicionar");
+      const a = av(uid, name, { size: "sm", online: isOnline(uid) });
+      a.style.cursor = "pointer"; a.onclick = () => openProfile(uid);
+      const meta = h("div", { class: "meta", style: "cursor:pointer", onclick: () => openProfile(uid) }, name);
+      if (score >= 12) meta.append(h("div", { class: "desc" }, "Sugestão aproximada"));
+      out.push(h("div", { class: "search-row" }, a, meta, action));
+    }
+  } else {
+    out.push(secTitle("Canais"));
+    const gv = unreadView("global", "Todos os usuários");
+    out.push(h("button", { class: "item" + (S.room.type === "global" ? " active" : "") + (gv.badge ? " unread" : ""), onclick: () => openRoom({ type: "global", id: "global", title: "Chat global" }) },
+      h("div", { class: "avatar", style: "background:var(--own)" }, iconEl("hash")),
+      h("div", { class: "meta" }, h("div", { class: "title" }, "Chat global"), h("div", { class: "desc" }, gv.desc)), gv.badge));
+
+    out.push(h("div", { class: "side-section-head" }, secTitle("Grupos", Object.keys(S.groups).length),
+      h("button", { class: "btn icon sm ghost", type: "button", title: "Criar grupo", "aria-label": "Criar grupo", onclick: createGroupDialog }, iconEl("plus"))));
+    const groups = Object.values(S.groups).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    if (!groups.length) out.push(h("div", { class: "empty" }, "Seus grupos aparecerão aqui."));
+    for (const group of groups) {
+      const active = S.room.type === "group" && S.room.id === group.id;
+      const uv = unreadView("g:" + group.id, `${Object.keys(group.members || {}).length} membros`);
+      out.push(h("button", { class: "item" + (active ? " active" : "") + (uv.badge ? " unread" : ""), onclick: () => openRoom({ type: "group", id: group.id, title: group.name, photo: group.photo }) },
+        avatar(group.name || "G", { photo: group.photo }),
+        h("div", { class: "meta" }, h("div", { class: "title" }, group.name || "Grupo"), h("div", { class: "desc" }, uv.desc)), uv.badge));
+    }
+
+    const reqs = Object.keys(S.requests);
+    if (reqs.length) {
+      out.push(secTitle("Solicitações", reqs.length));
+      for (const uid of reqs) {
+        const n = S.names[uid] || "usuário";
+        out.push(h("div", { class: "req" },
+          av(uid, n, { size: "sm" }),
+          h("div", { class: "meta" }, n),
+          h("div", { class: "btns" },
+            h("button", { class: "btn sm ok icon", "aria-label": "Aceitar", onclick: () => acceptRequest(uid) }, iconEl("check")),
+            h("button", { class: "btn sm danger icon", "aria-label": "Recusar", onclick: () => declineRequest(uid) }, iconEl("x")))));
+      }
+    }
+
+    const fr = Object.keys(S.friends).sort((a, b) => (isOnline(b) - isOnline(a)) || (S.names[a] || "").localeCompare(S.names[b] || ""));
+    out.push(secTitle("Amigos", fr.length));
+    if (!fr.length) out.push(h("div", { class: "empty" }, "Busque um usuário acima para adicionar amigos."));
+    for (const uid of fr) {
+      const n = S.names[uid] || "usuário";
+      const active = S.room.type === "dm" && S.room.uid === uid;
+      const dv = unreadView("d:" + roomIdFor(S.uid, uid), (P[uid] || {}).status || (isOnline(uid) ? "Online" : "Offline"));
+      out.push(h("button", { class: "item" + (active ? " active" : "") + (dv.badge ? " unread" : ""), onclick: () => openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: n }) },
+        av(uid, n, { online: isOnline(uid) }),
+        h("div", { class: "meta" }, h("div", { class: "title" }, n), h("div", { class: "desc" }, dv.desc)), dv.badge));
+    }
+  }
+  $("sideScroll").replaceChildren(...out);
+  drawProfile();
+}
+
+/* =====================  Amizades  ===================== */
+async function sendRequest(uid) {
+  try {
+    await set(ref(db, `friendRequests/${uid}/${S.uid}`), { from: S.uid, at: serverTimestamp() });
+    S.sent.add(uid);
+    renderSide();
+    toast("Solicitação enviada.", "ok");
+  } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+async function acceptRequest(from) {
+  try {
+    await update(ref(db), {
+      [`users/${S.uid}/friends/${from}`]: true,
+      [`users/${from}/friends/${S.uid}`]: true,
+      [`friendRequests/${S.uid}/${from}`]: null,
+    });
+    toast(`Agora você e ${S.names[from] || "o usuário"} são amigos.`, "ok");
+  } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+async function declineRequest(from) {
+  try { await remove(ref(db, `friendRequests/${S.uid}/${from}`)); }
+  catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+
+/* =====================  Grupos  ===================== */
+function createGroupDialog() {
+  let photo = null;
+  const nameInput = h("input", { class: "input", maxlength: "32", placeholder: "Nome do grupo", autocomplete: "off" });
+  const fileInput = h("input", { type: "file", accept: "image/*", hidden: true });
+  const photoPreview = avatar("G");
+  const message = h("div", { class: "form-msg", role: "alert" });
+  const close = () => overlay.remove();
+  const save = h("button", { class: "btn primary", type: "button" }, "Criar grupo");
+  const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } },
+    h("div", { class: "modal group-modal", role: "dialog", "aria-modal": "true" },
+      h("h3", null, "Criar um grupo"),
+      h("p", null, "Crie um espaço para conversar com seus amigos. Você será o criador e administrador."),
+      h("div", { class: "group-photo-row" }, photoPreview, h("button", { class: "btn sm", type: "button", onclick: () => fileInput.click() }, "Escolher imagem"), fileInput),
+      h("div", { class: "field" }, h("label", null, "Nome do grupo"), nameInput),
+      message,
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancelar"), save)));
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files && fileInput.files[0]; fileInput.value = "";
+    if (!file) return;
+    try { photo = await resizeImage(file, 96); photoPreview.replaceChildren(h("img", { src: photo, alt: "Prévia da imagem do grupo" })); }
+    catch (e) { message.textContent = e.message || "Não foi possível usar essa imagem."; }
+  });
+  save.addEventListener("click", async () => {
+    const name = nameInput.value.trim();
+    if (name.length < 2 || name.length > 32) { message.textContent = "O nome precisa ter entre 2 e 32 caracteres."; nameInput.focus(); return; }
+    save.disabled = true; message.textContent = "Criando grupo...";
+    const groupId = push(ref(db, "groups")).key;
+    const group = { name, createdBy: S.uid, createdAt: serverTimestamp(), members: { [S.uid]: true }, admins: { [S.uid]: true } };
+    if (photo) group.photo = photo;
+    try {
+      await set(ref(db, `groups/${groupId}`), group);
+      await set(ref(db, `userGroups/${S.uid}/${groupId}`), true);
+      S.groups[groupId] = { id: groupId, ...group, createdAt: Date.now() };
+      S.userGroupIds[groupId] = true;
+      close(); renderSide(); openRoom({ type: "group", id: groupId, title: name, photo });
+      toast("Grupo criado. Você é o administrador.", "ok");
+    } catch (e) {
+      console.error("Falha ao criar grupo:", e);
+      try { await remove(ref(db, `groups/${groupId}`)); } catch (_) {}
+      message.textContent = "Não foi possível criar o grupo. Confira as regras atualizadas do Realtime Database.";
+      save.disabled = false;
+    }
+  });
+  document.body.append(overlay);
+  nameInput.focus();
+}
+
+function openGroupSettings(groupId) {
+  const group = S.groups[groupId];
+  if (!group || !isGroupAdmin(groupId)) return toast("Somente administradores podem configurar este grupo.", "err");
+  const canManageAdmins = group.createdBy === S.uid;
+  let photo = group.photo || null;
+  const adminDraft = { ...(group.admins || {}) };
+  const nameInput = h("input", { class: "input", maxlength: "32", value: group.name || "", autocomplete: "off" });
+  const fileInput = h("input", { type: "file", accept: "image/*", hidden: true });
+  const photoPreview = avatar(group.name || "G", { photo });
+  const membersBox = h("div", { class: "group-members" });
+  const addSelect = h("select", { class: "input" });
+  const message = h("div", { class: "form-msg", role: "alert" });
+  const close = () => overlay.remove();
+  const save = h("button", { class: "btn primary", type: "button" }, "Salvar configurações");
+  const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } },
+    h("div", { class: "modal group-modal", role: "dialog", "aria-modal": "true" },
+      h("h3", null, "Configurações do grupo"),
+      h("div", { class: "group-photo-row" }, photoPreview, h("button", { class: "btn sm", type: "button", onclick: () => fileInput.click() }, "Alterar imagem"),
+        h("button", { class: "btn sm ghost", type: "button", onclick: () => { photo = null; photoPreview.replaceChildren(h("span", null, (group.name || "G")[0])); photoPreview.style.background = "var(--own)"; } }, "Remover"), fileInput),
+      h("div", { class: "field" }, h("label", null, "Nome do grupo"), nameInput),
+      h("div", { class: "sec-title" }, "Membros e administradores"), membersBox,
+      h("div", { class: "field" }, h("label", null, "Adicionar um amigo"), h("div", { class: "group-add-row" }, addSelect,
+        h("button", { class: "btn sm", type: "button", id: "addGroupMemberBtn" }, "Adicionar"))),
+      message,
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Fechar"), save)));
+
+  function refreshAddSelect() {
+    const currentMembers = group.members || {};
+    const choices = Object.keys(S.friends).filter((uid) => !currentMembers[uid]);
+    addSelect.replaceChildren(h("option", { value: "" }, choices.length ? "Selecione um amigo..." : "Nenhum amigo disponível"));
+    for (const uid of choices) addSelect.append(h("option", { value: uid }, S.names[uid] || "Usuário"));
+    addSelect.disabled = !choices.length;
+  }
+  function drawMembers() {
+    const rows = [];
+    const memberIds = Object.keys(group.members || {}).sort((a, b) => (a === group.createdBy ? -1 : b === group.createdBy ? 1 : (S.names[a] || "").localeCompare(S.names[b] || "")));
+    for (const uid of memberIds) {
+      const name = S.names[uid] || "Usuário";
+      const creator = uid === group.createdBy;
+      const isAdmin = !!adminDraft[uid];
+      const row = h("div", { class: "group-member" },
+        av(uid, name, { size: "sm", online: isOnline(uid) }),
+        h("div", { class: "meta" }, h("div", { class: "name" }, name), h("div", { class: "role" }, creator ? "Criador" : isAdmin ? "Administrador" : "Membro")));
+      if (canManageAdmins) {
+        const check = h("input", { type: "checkbox" }); check.checked = isAdmin; check.disabled = creator;
+        check.addEventListener("change", () => { adminDraft[uid] = check.checked ? true : false; row.querySelector(".role").textContent = creator ? "Criador" : check.checked ? "Administrador" : "Membro"; });
+        row.append(h("label", { class: "admin-toggle" }, check, "Admin"));
+      }
+      if (uid !== group.createdBy && isGroupAdmin(groupId) && (!group.admins?.[uid] || canManageAdmins)) {
+        row.append(h("button", { class: "btn icon sm ghost danger remove-member", type: "button", title: "Remover membro", "aria-label": "Remover " + name, onclick: async () => {
+          if (!(await confirmDialog({ title: `Remover ${name}?`, text: "A pessoa perderá acesso a este grupo.", ok: "Remover", danger: true }))) return;
+          const updates = { [`groups/${groupId}/members/${uid}`]: null, [`userGroups/${uid}/${groupId}`]: null };
+          if (canManageAdmins && group.admins?.[uid]) updates[`groups/${groupId}/admins/${uid}`] = null;
+          try {
+            await update(ref(db), updates);
+            toast(`${name} foi removido do grupo.`, "ok");
+          } catch (e) { console.error(e); toast(errText(e), "err"); }
+        } }, iconEl("x")));
+      }
+      rows.push(row);
+    }
+    membersBox.replaceChildren(...rows);
+  }
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files && fileInput.files[0]; fileInput.value = ""; if (!file) return;
+    try { photo = await resizeImage(file, 96); photoPreview.replaceChildren(h("img", { src: photo, alt: "Imagem do grupo" })); photoPreview.style.background = "transparent"; }
+    catch (e) { message.textContent = e.message || "Não foi possível usar essa imagem."; }
+  });
+  overlay.querySelector("#addGroupMemberBtn").addEventListener("click", async () => {
+    const uid = addSelect.value;
+    if (!uid || !S.friends[uid] || (group.members || {})[uid]) return;
+    try {
+      await update(ref(db), { [`groups/${groupId}/members/${uid}`]: true, [`userGroups/${uid}/${groupId}`]: true });
+      group.members = { ...(group.members || {}), [uid]: true };
+      refreshAddSelect(); drawMembers();
+      toast(`${S.names[uid] || "Usuário"} adicionado ao grupo.`, "ok");
+    } catch (e) { console.error(e); message.textContent = "Não foi possível adicionar. Verifique as regras e tente novamente."; }
+  });
+  save.addEventListener("click", async () => {
+    const name = nameInput.value.trim();
+    if (name.length < 2 || name.length > 32) { message.textContent = "O nome precisa ter entre 2 e 32 caracteres."; return; }
+    save.disabled = true; message.textContent = "Salvando...";
+    const updates = { [`groups/${groupId}/name`]: name, [`groups/${groupId}/photo`]: photo || null };
+    if (canManageAdmins) {
+      for (const uid of Object.keys(group.members || {})) {
+        if (uid === group.createdBy || adminDraft[uid]) updates[`groups/${groupId}/admins/${uid}`] = true;
+        else updates[`groups/${groupId}/admins/${uid}`] = null;
+      }
+    }
+    try {
+      await update(ref(db), updates);
+      close(); toast("Configurações do grupo salvas.", "ok");
+    } catch (e) {
+      console.error(e); message.textContent = "Não foi possível salvar. Confira as regras do Realtime Database."; save.disabled = false;
+    }
+  });
+  refreshAddSelect(); drawMembers(); document.body.append(overlay); nameInput.focus();
+}
+
+function watchUserGroups() {
+  onValue(ref(db, `userGroups/${S.uid}`), (snap) => {
+    const ids = snap.val() || {};
+    S.userGroupIds = ids;
+    for (const [id, off] of Object.entries(S.groupUnsubs)) {
+      if (!ids[id]) { off(); delete S.groupUnsubs[id]; delete S.groups[id]; }
+    }
+    if (S.room.type === "group" && !ids[S.room.id]) openRoom({ type: "global", id: "global", title: "Chat global" });
+    for (const id of Object.keys(ids)) {
+      if (S.groupUnsubs[id]) continue;
+      S.groupUnsubs[id] = onValue(ref(db, `groups/${id}`), (groupSnap) => {
+        const value = groupSnap.val();
+        if (!value || !(value.members || {})[S.uid]) {
+          delete S.groups[id];
+          if (S.room.type === "group" && S.room.id === id) openRoom({ type: "global", id: "global", title: "Chat global" });
+        } else {
+          S.groups[id] = { id, ...value };
+          if (S.room.type === "group" && S.room.id === id) {
+            S.room.title = value.name; S.room.photo = value.photo || null; renderHeader();
+          }
+        }
+        renderSide();
+      }, (err) => {
+        console.error("Falha ao carregar grupo:", err);
+        delete S.groups[id];
+        if (S.room.type === "group" && S.room.id === id) openRoom({ type: "global", id: "global", title: "Chat global" });
+        else renderSide();
+      });
+    }
+    renderSide();
+  }, (err) => { console.error("Falha ao carregar lista de grupos:", err); });
+}
+
+/* =====================  Salas / mensagens  ===================== */
+function openRoom(room) {
+  if (room.type === "group" && !isGroupMember(room.id)) return toast("Você não tem acesso a este grupo.", "err");
+  cancelVoiceDraft();
+  typingOff();
+  vpResetAll();
+  const oldKey = roomKey(S.room);
+  S.room = room; S.limit = 60; S.msgs = null; S.error = false; S.editing = null;
+  S.stick = true; S.lastId = null; S.reply = null; drawReplyBar(); hideMention();
+  if (oldKey !== roomKey(room)) restartUnread(oldKey);
+  if (UN[roomKey(room)]) { UN[roomKey(room)].count = 0; UN[roomKey(room)].last = null; }
+  closeDrawer(); hideEmoji();
+  renderHeader(); renderSide(); renderComposer();
+  subscribeMessages(); subscribeTyping();
+  $("input").focus({ preventScroll: true });
+}
+
+function subscribeMessages() {
+  if (S.unsubMsgs) S.unsubMsgs();
+  const room = S.room;
+  renderMessages();
+  S.unsubMsgs = onValue(query(ref(db, msgBase()), limitToLast(S.limit)), (snap) => {
+    if (S.room !== room) return;
+    const arr = [];
+    snap.forEach((c) => { arr.push({ id: c.key, ...c.val() }); });
+    const lastPrev = S.msgs && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
+    S.msgs = arr; S.error = false;
+    if (lastPrev) for (const m of arr) if (m.id > lastPrev && m.userId !== S.uid && !S.blocks[m.userId] && mentionsMe(m.text)) toast(`${m.username} mencionou você`, "info");
+    renderMessages();
+    markRead();
+  }, (err) => {
+    console.error(err);
+    if (S.room !== room) return;
+    S.msgs = []; S.error = true; renderMessages();
+  });
+}
+
+function subscribeTyping() {
+  if (S.unsubTyping) S.unsubTyping();
+  $("typing").replaceChildren();
+  S.unsubTyping = onValue(ref(db, typingBase()), (snap) => {
+    const v = snap.val() || {};
+    const who = Object.keys(v).filter((k) => k !== S.uid && v[k]).map((k) => S.names[k] || "alguém");
+    if (!who.length) return $("typing").replaceChildren();
+    const txt = who.slice(0, 3).join(", ") + (who.length > 1 ? " estão digitando" : " está digitando");
+    $("typing").replaceChildren(h("span", { class: "dots" }, h("i"), h("i"), h("i")), h("span", null, txt));
+  }, () => {});
+}
+
+function setScroll(top, smooth) {
+  const el = $("messages");
+  el.classList.toggle("instant", !smooth);
+  el.scrollTop = top;
+}
+const nearBottom = () => { const el = $("messages"); return el.scrollHeight - el.scrollTop - el.clientHeight < 90; };
+
+function formatVoiceDuration(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/* ---------- Player de voz personalizado ---------- */
+const VP_ICONS = {
+  play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
+  pause: '<path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" stroke="none"/>',
+  vol: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+  low: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>',
+  mute: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>',
+};
+function vpIcon(name) {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${VP_ICONS[name]}</svg>`;
+  return t.content.firstChild;
+}
+let vpVolume = 1;
+try { const v = Number(localStorage.getItem("chat_voice_volume")); if (localStorage.getItem("chat_voice_volume") !== null && v >= 0 && v <= 1) vpVolume = v; } catch (e) { /* ignora */ }
+const vpCache = new Map(); // id da mensagem -> { el, audio, syncVol }
+let vpCurrent = null;
+
+function makeSlider({ vertical = false, label, onInput, onCommit }) {
+  const fill = h("i", { class: "sl-fill" }), thumb = h("i", { class: "sl-thumb" });
+  const el = h("div", { class: "sl" + (vertical ? " v" : ""), role: "slider", tabindex: "0", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100" },
+    h("span", { class: "sl-track" }, fill), thumb);
+  let val = 0, drag = false;
+  const set = (v) => {
+    val = Math.min(1, Math.max(0, Number(v) || 0));
+    const pct = (val * 100) + "%";
+    if (vertical) { fill.style.height = pct; thumb.style.bottom = pct; } else { fill.style.width = pct; thumb.style.left = pct; }
+    el.setAttribute("aria-valuenow", String(Math.round(val * 100)));
+  };
+  const fromEvent = (e) => { const r = el.getBoundingClientRect(); return vertical ? 1 - (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width; };
+  el.addEventListener("pointerdown", (e) => { drag = true; try { el.setPointerCapture(e.pointerId); } catch (x) { /* ignora */ } set(fromEvent(e)); if (onInput) onInput(val); e.preventDefault(); });
+  el.addEventListener("pointermove", (e) => { if (!drag) return; set(fromEvent(e)); if (onInput) onInput(val); });
+  const end = () => { if (!drag) return; drag = false; if (onCommit) onCommit(val); };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+  el.addEventListener("keydown", (e) => {
+    const step = (e.key === "ArrowRight" || e.key === "ArrowUp") ? 0.05 : (e.key === "ArrowLeft" || e.key === "ArrowDown") ? -0.05 : 0;
+    if (!step) return;
+    e.preventDefault(); set(val + step); if (onInput) onInput(val); if (onCommit) onCommit(val);
+  });
+  set(0);
+  return { el, set, get: () => val, dragging: () => drag };
+}
+
+function vpSyncAll() { for (const p of vpCache.values()) p.syncVol(); }
+function vpResetAll() {
+  for (const p of vpCache.values()) { try { p.audio.pause(); } catch (e) { /* ignora */ } }
+  vpCache.clear(); vpCurrent = null;
+}
+document.addEventListener("click", (e) => {
+  document.querySelectorAll(".vp-vol.open").forEach((x) => { if (!x.contains(e.target)) x.classList.remove("open"); });
+});
+
+function voicePlayerFor(m) {
+  const cached = vpCache.get(m.id);
+  if (cached) return cached.el;
+  if (typeof m.audioData !== "string" || !m.audioData.startsWith("data:audio/")) return h("span", { class: "voice-unavailable" }, "Áudio indisponível");
+
+  const audio = new Audio();
+  audio.preload = "metadata";
+  audio.src = m.audioData;
+  const fallback = Number(m.audioDuration) || 0;
+  const dur = () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallback);
+
+  const playBtn = h("button", { class: "vp-play", type: "button", "aria-label": "Reproduzir" }, vpIcon("play"));
+  const time = h("span", { class: "vp-time" }, "0:00 / " + formatVoiceDuration(fallback));
+  const seek = makeSlider({ label: "Posição do áudio", onInput: (v) => { if (dur()) { try { audio.currentTime = v * dur(); } catch (e) { /* ignora */ } paint(); } } });
+  function paint() {
+    const d = dur();
+    if (!seek.dragging()) seek.set(d ? audio.currentTime / d : 0);
+    time.textContent = formatVoiceDuration(audio.currentTime) + " / " + formatVoiceDuration(d);
+  }
+
+  const volBtn = h("button", { class: "vp-volbtn", type: "button", "aria-label": "Volume" });
+  const muteBtn = h("button", { class: "vp-mute", type: "button", "aria-label": "Silenciar" });
+  let lastVol = vpVolume || 1;
+  const volSlider = makeSlider({
+    vertical: true, label: "Volume",
+    onInput: (v) => { vpVolume = v; if (v > 0) lastVol = v; vpSyncAll(); },
+    onCommit: () => { try { localStorage.setItem("chat_voice_volume", String(vpVolume)); } catch (e) { /* ignora */ } },
+  });
+  function syncVol() {
+    audio.volume = vpVolume;
+    volSlider.set(vpVolume);
+    const icon = vpVolume === 0 ? "mute" : vpVolume < 0.5 ? "low" : "vol";
+    volBtn.replaceChildren(vpIcon(icon));
+    muteBtn.replaceChildren(vpIcon(vpVolume === 0 ? "vol" : "mute"));
+  }
+  muteBtn.addEventListener("click", () => {
+    vpVolume = vpVolume === 0 ? (lastVol || 1) : 0;
+    vpSyncAll();
+    try { localStorage.setItem("chat_voice_volume", String(vpVolume)); } catch (e) { /* ignora */ }
+  });
+
+  const vol = h("div", { class: "vp-vol" }, volBtn, h("div", { class: "vp-pop" }, volSlider.el, muteBtn));
+  volBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = !vol.classList.contains("open");
+    document.querySelectorAll(".vp-vol.open").forEach((x) => x.classList.remove("open"));
+    if (open) {
+      const box = $("messages").getBoundingClientRect();
+      vol.querySelector(".vp-pop").classList.toggle("down", volBtn.getBoundingClientRect().top - box.top < 150);
+      vol.classList.add("open");
+    }
+  });
+
+  playBtn.addEventListener("click", () => {
+    if (audio.paused) {
+      if (vpCurrent && vpCurrent !== audio) vpCurrent.pause();
+      vpCurrent = audio;
+      audio.play().catch((err) => { console.error(err); toast("Não foi possível reproduzir o áudio.", "err"); });
+    } else audio.pause();
+  });
+  audio.addEventListener("play", () => playBtn.replaceChildren(vpIcon("pause")));
+  audio.addEventListener("pause", () => playBtn.replaceChildren(vpIcon("play")));
+  audio.addEventListener("ended", () => { audio.currentTime = 0; paint(); });
+  audio.addEventListener("timeupdate", paint);
+  audio.addEventListener("loadedmetadata", () => {
+    // clipes gravados pelo navegador vêm sem duração: força o cálculo para a barra funcionar
+    if (audio.duration === Infinity) {
+      audio.currentTime = 1e101;
+      audio.addEventListener("timeupdate", function fix() { audio.removeEventListener("timeupdate", fix); audio.currentTime = 0; paint(); });
+    }
+  });
+
+  const el = h("div", { class: "vp" }, playBtn, h("div", { class: "vp-main" }, seek.el, time), vol);
+  vpCache.set(m.id, { el, audio, syncVol });
+  syncVol();
+  return el;
+}
+
+function msgEl(m, grouped) {
+  const own = m.userId === S.uid;
+  const name = m.username || S.names[m.userId] || "?";
+  const canDelete = own || (S.isAdmin && S.room.type === "global") || (S.room.type === "group" && isGroupAdmin(S.room.id));
+
+  let body;
+  if (S.editing === m.id) {
+    const ta = h("textarea", { maxlength: "2000" });
+    ta.value = m.text || "";
+    const save = () => saveEdit(m, ta.value);
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); }
+      if (e.key === "Escape") { S.editing = null; renderMessages(); }
+    });
+    body = h("div", { class: "edit-box" }, ta,
+      h("div", { class: "btns" },
+        h("button", { class: "btn sm", onclick: () => { S.editing = null; renderMessages(); } }, "Cancelar"),
+        h("button", { class: "btn sm primary", onclick: save }, "Salvar")));
+    setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+  } else if (m.audioData) {
+    body = h("div", { class: "voice-message" },
+      h("div", { class: "voice-label" }, iconEl("mic"), h("span", null, `Mensagem de voz · ${formatVoiceDuration(m.audioDuration)}`)),
+      voicePlayerFor(m));
+  } else {
+    const md = h("div", { class: "md" });
+    md.innerHTML = renderMarkdown(m.text);
+    decorateMentions(md);
+    body = h("div", null, md, m.editedAt ? h("span", { class: "edited" }, "(editado)") : null);
+  }
+
+  const tools = S.editing !== m.id ? h("div", { class: "tools" },
+    !S.muted ? h("button", { class: "btn icon sm ghost", title: "Responder", "aria-label": "Responder", onclick: () => startReply(m) }, "↩") : null,
+    own && !m.audioData ? h("button", { class: "btn icon sm ghost", title: "Editar", "aria-label": "Editar", onclick: () => { S.editing = m.id; renderMessages(); } }, iconEl("edit")) : null,
+    canDelete ? h("button", { class: "btn icon sm ghost danger", title: "Apagar", "aria-label": "Apagar", onclick: () => deleteMsg(m) }, iconEl("trash")) : null) : null;
+
+  const quote = m.replyTo ? h("button", { class: "reply-quote", type: "button", onclick: () => jumpTo(m.replyTo.id) },
+    h("b", null, m.replyTo.username), h("span", null, m.replyTo.text)) : null;
+  const row = h("div", { class: "msg" + (own ? " own" : "") + (grouped ? " grouped" : " first") + (!own && mentionsMe(m.text) ? " mentioned" : ""), "data-id": m.id },
+    av(m.userId, name, { size: "sm" }),
+    h("div", { class: "col" },
+      h("div", { class: "msg-head" }, h("span", { class: "who" }, name), h("span", { class: "when" }, timeHM(m.timestamp))),
+      h("div", { class: "bubble" }, quote, body)),
+    tools);
+  // toque em telas sem hover mostra as ferramentas
+  row.addEventListener("click", (e) => {
+    if (e.target.closest("button,a,textarea,.vp")) return;
+    if (e.target.closest(".avatar,.who")) { openProfile(m.userId); return; }
+    const was = row.classList.contains("active");
+    document.querySelectorAll(".msg.active").forEach((x) => x.classList.remove("active"));
+    if (!was) row.classList.add("active");
+  });
+  return row;
+}
+
+function renderMessages() {
+  const el = $("messages");
+  const wasNear = nearBottom();
+  const prevH = el.scrollHeight, prevTop = el.scrollTop;
+  const nodes = [];
+  const list = (S.msgs || []).filter((m) => !S.blocks[m.userId]);
+
+  if (S.msgs === null) {
+    [55, 35, 70, 45].forEach((w, i) => nodes.push(h("div", { class: "skeleton sk" + (i % 2 ? " own" : ""), style: `width:${w}%` })));
+  } else if (S.error) {
+    nodes.push(h("div", { class: "placeholder" }, h("div", { class: "big" }, iconEl("shield")), h("h3", null, "Não foi possível carregar"), h("div", null, "Sem permissão ou sem conexão. Verifique as regras do banco e recarregue.")));
+  } else if (!list.length) {
+    nodes.push(h("div", { class: "placeholder" }, h("div", { class: "big" }, iconEl("chat")), h("h3", null, "Nenhuma mensagem ainda"), h("div", null, "Seja o primeiro a escrever.")));
+  } else {
+    if (S.msgs.length >= S.limit) nodes.push(h("button", { class: "btn sm load-more", onclick: loadMore }, "Carregar mensagens anteriores"));
+    let prev = null;
+    for (const m of list) {
+      const newDay = !prev || dayKey(prev.timestamp) !== dayKey(m.timestamp);
+      if (newDay) nodes.push(h("div", { class: "day" }, dayLabel(m.timestamp)));
+      const grouped = !newDay && prev.userId === m.userId && typeof m.timestamp === "number" && typeof prev.timestamp === "number" && m.timestamp - prev.timestamp < 5 * 60 * 1000;
+      nodes.push(msgEl(m, grouped));
+      prev = m;
+    }
+  }
+  el.replaceChildren(...nodes);
+
+  if (S.msgs === null) return;
+  const last = list[list.length - 1];
+  const lastId = last ? last.id : null;
+  const incomingFromOther = last && S.lastId && lastId !== S.lastId && last.userId !== S.uid;
+  S.lastId = lastId;
+
+  if (S.stick) { setScroll(el.scrollHeight, false); S.stick = false; $("newPill").hidden = true; }
+  else if (S.anchor) { setScroll(el.scrollHeight - prevH + prevTop, false); S.anchor = false; }
+  else if (wasNear) { setScroll(el.scrollHeight, true); $("newPill").hidden = true; }
+  else {
+    setScroll(prevTop, false);
+    if (incomingFromOther) $("newPill").hidden = false;
+  }
+}
+
+function loadMore() {
+  S.limit += 50; S.anchor = true;
+  subscribeMessages();
+}
+
+async function saveEdit(m, text) {
+  text = text.trim();
+  if (!text) return toast("A mensagem não pode ficar vazia.", "err");
+  if (text === m.text) { S.editing = null; return renderMessages(); }
+  try {
+    await update(ref(db, `${msgBase()}/${m.id}`), { text, editedAt: serverTimestamp() });
+    S.editing = null; renderMessages();
+  } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+
+async function deleteMsg(m) {
+  const ok = await confirmDialog({ title: "Apagar mensagem?", text: "Essa ação não pode ser desfeita.", ok: "Apagar", danger: true });
+  if (!ok) return;
+  try {
+    await remove(ref(db, `${msgBase()}/${m.id}`));
+  } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+
+/* =====================  Perfil (modal) e relações  ===================== */
+let pm = null;
+function openProfile(uid) {
+  closeProfile(); watchProfile(uid);
+  const ov = h("div", { class: "overlay", onclick: (e) => { if (e.target === ov) closeProfile(); } });
+  pm = { uid, ov };
+  document.body.append(ov);
+  drawProfile();
+}
+function closeProfile() { if (pm) { pm.ov.remove(); pm = null; } }
+
+function drawProfile() {
+  if (!pm) return;
+  const uid = pm.uid, me = uid === S.uid, p = P[uid] || {};
+  const name = me ? S.name : (S.names[uid] || "usuário");
+  const b = (label, fn, cls = "") => h("button", { class: "btn " + cls, onclick: fn }, label);
+  const bioEl = h("div", { class: "pc-bio", style: p.bio ? "" : "color:var(--muted)" });
+  if (p.bio) bioEl.innerHTML = renderMarkdown(p.bio); else bioEl.textContent = "Sem bio.";
+  const btns = [];
+  if (me) btns.push(h("a", { class: "btn primary", href: "profile.html" }, "Editar perfil"));
+  else if (S.blocks[uid]) btns.push(b("Desbloquear", () => unblockUser(uid), "primary"));
+  else {
+    if (S.friends[uid]) {
+      btns.push(b("Conversar", () => { closeProfile(); openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: name }); }, "primary"));
+      btns.push(b("Desfazer amizade", () => unfriend(uid, name), "danger"));
+    } else if (S.sent.has(uid)) btns.push(h("button", { class: "btn", disabled: true }, "Solicitação enviada"));
+    else btns.push(b("Adicionar amigo", () => sendRequest(uid), "primary"));
+    btns.push(b("Bloquear", () => blockUser(uid, name), "danger"));
+  }
+  btns.push(b("Fechar", closeProfile));
+  const hh = hue(name);
+  pm.ov.replaceChildren(h("div", { class: "modal pc" },
+    h("div", { class: "pc-banner", style: bannerStyle(p.color, hh) }),
+    h("div", { class: "pc-body" },
+      h("div", { class: "pc-top" },
+        av(uid, name, { size: "lg", online: isOnline(uid) }),
+        p.status ? h("div", { class: "pc-status" }, p.status) : null),
+      h("div", { class: "pc-name" }, name),
+      h("div", { class: "pc-sub" }, isOnline(uid) ? "Online" : "Offline"),
+      h("div", { class: "pc-box" }, h("div", { class: "pc-h" }, "Sobre mim"), bioEl)),
+    h("div", { class: "btns pc-btns" }, btns)));
+}
+
+const leaveIfDm = (uid) => { if (S.room.type === "dm" && S.room.uid === uid) openRoom({ type: "global", id: "global", title: "Chat global" }); };
+
+async function unfriend(uid, name) {
+  if (!(await confirmDialog({ title: `Desfazer amizade com ${name}?`, text: "Vocês poderão se adicionar de novo depois.", ok: "Desfazer", danger: true }))) return;
+  try {
+    await update(ref(db), { [`users/${S.uid}/friends/${uid}`]: null, [`users/${uid}/friends/${S.uid}`]: null });
+    S.sent.delete(uid); leaveIfDm(uid);
+    toast("Amizade desfeita.", "ok");
+  } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+async function blockUser(uid, name) {
+  if (!(await confirmDialog({ title: `Bloquear ${name}?`, text: "Vocês deixam de ser amigos. As mensagens dele somem para você e ele não poderá te enviar solicitações nem DMs.", ok: "Bloquear", danger: true }))) return;
+  try {
+    await update(ref(db), {
+      [`blocks/${S.uid}/${uid}`]: true,
+      [`users/${S.uid}/friends/${uid}`]: null,
+      [`users/${uid}/friends/${S.uid}`]: null,
+      [`friendRequests/${S.uid}/${uid}`]: null,
+    });
+    S.sent.delete(uid); leaveIfDm(uid);
+    toast(`${name} foi bloqueado.`, "ok");
+  } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+async function unblockUser(uid) {
+  try { await remove(ref(db, `blocks/${S.uid}/${uid}`)); toast("Usuário desbloqueado.", "ok"); }
+  catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+
+/* =====================  Composer  ===================== */
+let sending = false;
+let sendingVoice = false;
+let voiceRecorder = null;
+let voiceStream = null;
+let voiceChunks = [];
+let voiceStartedAt = 0;
+let voiceTimer = null;
+let voicePendingBlob = null;
+let voicePendingDuration = 0;
+let voiceRequestPending = false;
+let voiceCancelled = false;
+let voiceRoomBase = null;
+const MAX_VOICE_SECONDS = 30;
+// Clipes curtos para manter o Realtime Database leve no plano Spark.
+const MAX_VOICE_BYTES = 160 * 1024;
+
+function updateVoicePanel(text, showSend = false) {
+  const panel = $("voicePanel");
+  panel.hidden = !text;
+  $("voicePanelText").textContent = text || "";
+  $("voiceSend").hidden = !showSend;
+}
+
+function stopVoiceTimer() {
+  if (voiceTimer) clearInterval(voiceTimer);
+  voiceTimer = null;
+}
+
+function resetVoiceDraft() {
+  stopVoiceTimer();
+  if (voiceStream) voiceStream.getTracks().forEach((track) => track.stop());
+  voiceStream = null;
+  voiceRecorder = null;
+  voiceChunks = [];
+  voicePendingBlob = null;
+  voicePendingDuration = 0;
+  voiceRoomBase = null;
+  voiceCancelled = false;
+  updateVoicePanel("");
+  const btn = $("voiceBtn");
+  btn.classList.remove("recording");
+  btn.replaceChildren(iconEl("mic"));
+  btn.setAttribute("aria-label", "Gravar mensagem de voz");
+  btn.title = "Gravar mensagem de voz";
+  renderComposer();
+}
+
+function cancelVoiceDraft() {
+  if (voiceRecorder && voiceRecorder.state !== "inactive") {
+    voiceCancelled = true;
+    stopVoiceTimer();
+    try { voiceRecorder.stop(); } catch (e) { resetVoiceDraft(); }
+    return;
+  }
+  resetVoiceDraft();
+}
+
+function stopVoiceRecording() {
+  if (!voiceRecorder || voiceRecorder.state !== "recording") return;
+  stopVoiceTimer();
+  try { voiceRecorder.stop(); } catch (e) { console.error(e); cancelVoiceDraft(); }
+}
+
+function renderComposer() {
+  const dmLost = S.room.type === "dm" && !S.friends[S.room.uid];
+  const groupLost = S.room.type === "group" && !isGroupMember(S.room.id);
+  const off = S.muted || dmLost || groupLost;
+  const recording = !!voiceRecorder && voiceRecorder.state === "recording";
+  const voiceLocked = voiceRequestPending || recording || !!voicePendingBlob || sendingVoice;
+  $("input").disabled = off || voiceLocked;
+  $("sendBtn").disabled = off || voiceLocked;
+  $("emojiBtn").disabled = off || voiceLocked;
+  $("voiceBtn").disabled = off || sendingVoice || voiceRequestPending || (!!voicePendingBlob && !recording);
+  $("voiceCancel").disabled = sendingVoice;
+  $("voiceSend").disabled = off || sendingVoice || !voicePendingBlob;
+  $("voiceBtn").classList.toggle("recording", recording);
+  const b = $("banner");
+  b.hidden = !off;
+  b.textContent = S.muted ? "Você foi silenciado por um administrador e não pode enviar mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : "";
+  if (off && recording) cancelVoiceDraft();
+}
+
+async function startVoiceRecording() {
+  if (voiceRequestPending || sendingVoice || voicePendingBlob || sending) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    toast("Este navegador não oferece suporte à gravação de áudio.", "err");
+    return;
+  }
+  voiceRequestPending = true;
+  const roomBase = msgBase();
+  renderComposer();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (roomBase !== msgBase()) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    voiceStream = stream;
+    const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"]
+      .find((type) => MediaRecorder.isTypeSupported(type));
+    const recorderOptions = { audioBitsPerSecond: 32000 }; // Opus 32 kbps: voz clara, 30 s ≈ 120 KB (cabe no limite de 160 KB)
+    if (mimeType) recorderOptions.mimeType = mimeType;
+    voiceRecorder = new MediaRecorder(stream, recorderOptions);
+    voiceChunks = [];
+    voiceCancelled = false;
+    voiceRoomBase = roomBase;
+    voiceStartedAt = Date.now();
+    const recorder = voiceRecorder;
+    recorder.addEventListener("dataavailable", (event) => {
+      if (event.data && event.data.size) voiceChunks.push(event.data);
+    });
+    recorder.addEventListener("stop", () => {
+      stopVoiceTimer();
+      if (voiceStream) voiceStream.getTracks().forEach((track) => track.stop());
+      voiceStream = null;
+      voiceRecorder = null;
+      const cancelled = voiceCancelled;
+      voiceCancelled = false;
+      if (cancelled) {
+        voiceChunks = [];
+        voicePendingBlob = null;
+        voicePendingDuration = 0;
+        voiceRoomBase = null;
+        updateVoicePanel("");
+        $("voiceBtn").replaceChildren(iconEl("mic"));
+        $("voiceBtn").setAttribute("aria-label", "Gravar mensagem de voz");
+        $("voiceBtn").title = "Gravar mensagem de voz";
+        renderComposer();
+        return;
+      }
+      const blob = new Blob(voiceChunks, { type: recorder.mimeType || "audio/webm" });
+      voiceChunks = [];
+      const duration = Math.min(MAX_VOICE_SECONDS, Math.max(1, Math.round((Date.now() - voiceStartedAt) / 1000)));
+      if (!blob.size || blob.size > MAX_VOICE_BYTES) {
+        voiceRoomBase = null;
+        updateVoicePanel("");
+        toast(blob.size > MAX_VOICE_BYTES ? "O áudio ultrapassou o limite de 160 KB. Grave uma mensagem mais curta.": "A gravação ficou vazia. Tente novamente.", "err");
+      } else if (voiceRoomBase !== msgBase()) {
+        voiceRoomBase = null;
+        updateVoicePanel("");
+      } else {
+        voicePendingBlob = blob;
+        voicePendingDuration = duration;
+        updateVoicePanel(`Áudio pronto · ${formatVoiceDuration(duration)}`, true);
+      }
+      $("voiceBtn").replaceChildren(iconEl("mic"));
+      $("voiceBtn").setAttribute("aria-label", "Gravar mensagem de voz");
+      $("voiceBtn").title = "Gravar mensagem de voz";
+      renderComposer();
+    });
+    recorder.start(250);
+    $("voiceBtn").replaceChildren(iconEl("stop"));
+    $("voiceBtn").setAttribute("aria-label", "Parar gravação");
+    $("voiceBtn").title = "Parar gravação";
+    updateVoicePanel("Gravando · 0:00");
+    voiceTimer = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - voiceStartedAt) / 1000);
+      updateVoicePanel(`Gravando · ${formatVoiceDuration(elapsed)}`);
+      if (elapsed >= MAX_VOICE_SECONDS) stopVoiceRecording();
+    }, 500);
+  } catch (err) {
+    console.error("Falha ao iniciar gravação:", err);
+    toast(err?.name === "NotAllowedError" ? "Permita o acesso ao microfone para gravar." : "Não foi possível iniciar a gravação de áudio.", "err");
+    resetVoiceDraft();
+  } finally {
+    voiceRequestPending = false;
+    renderComposer();
+  }
+}
+
+function blobToDataURL(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string"
+      ? resolve(reader.result)
+      : reject(new Error("Não foi possível preparar o áudio."));
+    reader.onerror = () => reject(reader.error || new Error("Falha ao ler o áudio."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function sendVoice() {
+  if (!voicePendingBlob || sendingVoice || !voiceRoomBase || voiceRoomBase !== msgBase()) return;
+  const dmLost = S.room.type === "dm" && !S.friends[S.room.uid];
+  const groupLost = S.room.type === "group" && !isGroupMember(S.room.id);
+  if (S.muted || dmLost || groupLost) return toast(S.muted ? "Você está silenciado." : dmLost ? "Vocês não são mais amigos." : "Você não participa mais deste grupo.", "err");
+
+  sendingVoice = true;
+  const blob = voicePendingBlob;
+  const duration = voicePendingDuration;
+  const base = voiceRoomBase;
+  const sentReply = S.reply ? { ...S.reply } : null;
+  const messageRef = push(ref(db, base));
+  renderComposer();
+  try {
+    const audioData = await blobToDataURL(blob);
+    const data = {
+      userId: S.uid,
+      username: S.name,
+      text: "🎙️ Mensagem de voz",
+      timestamp: serverTimestamp(),
+      audioData,
+      audioDuration: duration,
+    };
+    if (sentReply) data.replyTo = sentReply;
+    await set(messageRef, data);
+    if (base === msgBase()) S.stick = true;
+    if (sentReply && S.reply && S.reply.id === sentReply.id) { S.reply = null; drawReplyBar(); }
+    resetVoiceDraft();
+  } catch (err) {
+    console.error("Falha ao enviar áudio:", err);
+    toast(S.muted ? "Você está silenciado." : "Falha ao enviar. Verifique a conexão e as regras do Realtime Database.", "err");
+  } finally {
+    sendingVoice = false;
+    renderComposer();
+  }
+}
+
+$("voiceBtn").addEventListener("click", () => {
+  if (voiceRecorder && voiceRecorder.state === "recording") stopVoiceRecording();
+  else startVoiceRecording();
+});
+$("voiceCancel").addEventListener("click", cancelVoiceDraft);
+$("voiceSend").addEventListener("click", sendVoice);
+
+function autosize() {
+  const t = $("input");
+  t.style.height = "auto";
+  t.style.height = Math.min(t.scrollHeight, 160) + "px";
+  const n = t.value.length, c = $("count");
+  c.textContent = n > 1500 ? `${n}/2000` : "";
+  c.classList.toggle("warn", n > 1900);
+}
+
+async function send() {
+  const input = $("input");
+  const text = input.value.trim();
+  if (!text || sending || input.disabled) return;
+  sending = true;
+  input.value = ""; autosize(); typingOff(); S.stick = true;
+  const data = { userId: S.uid, username: S.name, text, timestamp: serverTimestamp() };
+  const sentReply = S.reply;
+  if (sentReply) data.replyTo = { ...sentReply };
+  S.reply = null; drawReplyBar(); hideMention();
+  try {
+    await push(ref(db, msgBase()), data);
+  } catch (e) {
+    console.error(e);
+    input.value = text; autosize(); S.reply = sentReply; drawReplyBar();
+    toast(S.muted ? "Você está silenciado." : errText(e), "err");
+  } finally {
+    sending = false; input.focus();
+  }
+}
+
+/* responder */
+const snippet = (t) => String(t || "").replace(/\s+/g, " ").trim().slice(0, 100);
+const replyBar = h("div", { class: "reply-bar", hidden: true });
+document.querySelector(".voice-panel").before(replyBar);
+function startReply(m) {
+  S.reply = { id: m.id, userId: m.userId, username: m.username || S.names[m.userId] || "?", text: snippet(m.text) || "(mensagem)" };
+  drawReplyBar(); $("input").focus();
+}
+function drawReplyBar() {
+  if (!S.reply) { replyBar.hidden = true; replyBar.replaceChildren(); return; }
+  replyBar.hidden = false;
+  replyBar.replaceChildren(
+    h("div", { class: "rb-text" }, h("b", null, "Respondendo a " + S.reply.username), h("span", null, S.reply.text)),
+    h("button", { class: "btn icon sm ghost", type: "button", "aria-label": "Cancelar resposta", onclick: () => { S.reply = null; drawReplyBar(); } }, iconEl("x")));
+}
+function jumpTo(id) {
+  const n = $("messages").querySelector(`[data-id="${CSS.escape(id)}"]`);
+  if (!n) return toast("Essa mensagem está fora do histórico carregado.", "info");
+  n.scrollIntoView({ block: "center", behavior: "smooth" });
+  n.classList.add("flash");
+  setTimeout(() => n.classList.remove("flash"), 1500);
+}
+
+/* sugestões de @menção */
+const mentionPop = h("div", { class: "mention-pop", hidden: true });
+document.querySelector(".composer").prepend(mentionPop);
+let mItems = [], mIndex = 0, mStart = -1;
+function hideMention() { mentionPop.hidden = true; mItems = []; }
+function updateMention() {
+  const t = $("input");
+  const before = t.value.slice(0, t.selectionStart);
+  const m = /(^|\s)@([a-z0-9_]{0,20})$/i.exec(before);
+  if (!m) return hideMention();
+  mStart = t.selectionStart - m[2].length - 1;
+  const q = m[2].toLowerCase();
+  const pool = S.room.type === "dm" ? [S.names[S.room.uid]].filter(Boolean)
+    : S.room.type === "group" ? Object.keys((S.groups[S.room.id] || {}).members || {}).map((uid) => S.names[uid]).filter(Boolean)
+    : Object.keys(S.byName);
+  mItems = pool.filter((n) => n !== S.name && n.startsWith(q))
+    .sort((a, b) => (isOnline(S.byName[b]) - isOnline(S.byName[a])) || a.localeCompare(b)).slice(0, 6);
+  if (!mItems.length) return hideMention();
+  mIndex = 0; drawMention();
+}
+function drawMention() {
+  mentionPop.replaceChildren(...mItems.map((n, i) => h("button", {
+    type: "button", class: "mention-item" + (i === mIndex ? " on" : ""),
+    onmousedown: (e) => { e.preventDefault(); pickMention(i); },
+  }, av(S.byName[n], n, { size: "sm", online: isOnline(S.byName[n]) }), h("span", null, n))));
+  mentionPop.hidden = false;
+}
+function pickMention(i) {
+  const t = $("input"), n = mItems[i];
+  if (!n) return;
+  const pos = t.selectionStart;
+  t.value = t.value.slice(0, mStart) + "@" + n + " " + t.value.slice(pos);
+  const c = mStart + n.length + 2;
+  t.setSelectionRange(c, c);
+  hideMention(); autosize(); t.focus();
+}
+
+$("sendBtn").addEventListener("click", send);
+$("input").addEventListener("keydown", (e) => {
+  if (!mentionPop.hidden) {
+    if (e.key === "ArrowDown") { e.preventDefault(); mIndex = (mIndex + 1) % mItems.length; drawMention(); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); mIndex = (mIndex - 1 + mItems.length) % mItems.length; drawMention(); return; }
+    if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickMention(mIndex); return; }
+    if (e.key === "Escape") { e.preventDefault(); hideMention(); return; }
+  }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$("input").addEventListener("input", () => { autosize(); $("input").value.trim() ? typingOn() : typingOff(); updateMention(); });
+$("input").addEventListener("click", updateMention);
+
+/* digitando... */
+let typingRef = null, typingTimer = null, typingAt = 0;
+function typingOn() {
+  const r = ref(db, `${typingBase()}/${S.uid}`);
+  const now = Date.now();
+  const changed = !typingRef || typingRef.toString() !== r.toString();
+  if (changed || now - typingAt > 2500) {
+    if (changed && typingRef) remove(typingRef).catch(() => {});
+    if (changed) onDisconnect(r).remove().catch(() => {});
+    typingRef = r; typingAt = now;
+    set(r, true).catch(() => {});
+  }
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(typingOff, 3500);
+}
+function typingOff() {
+  clearTimeout(typingTimer);
+  if (typingRef) { remove(typingRef).catch(() => {}); typingRef = null; }
+}
+window.addEventListener("blur", typingOff);
+window.addEventListener("pagehide", typingOff);
+
+/* emojis */
+const EMOJIS = "😀 😂 🤣 😊 😍 😘 😎 🤔 😅 😢 😭 😡 👍 👎 👏 🙏 💪 🔥 ✨ 🎉 ❤️ 💔 💀 👀 🤝 🙌 😴 🤯 😬 🥳 😇 🤗".split(" ");
+const pop = $("emojiPop");
+pop.replaceChildren(...EMOJIS.map((e) => h("button", { type: "button", onclick: () => {
+  const t = $("input"), s = t.selectionStart ?? t.value.length, en = t.selectionEnd ?? s;
+  t.value = t.value.slice(0, s) + e + t.value.slice(en);
+  t.focus(); t.setSelectionRange(s + e.length, s + e.length); autosize(); typingOn();
+} }, e)));
+const hideEmoji = () => { pop.hidden = true; };
+$("emojiBtn").addEventListener("click", (e) => { e.stopPropagation(); pop.hidden = !pop.hidden; });
+
+/* =====================  Aparência personalizável  ===================== */
+const DEFAULT_APPEARANCE = {
+  dark: { primary: "#5865f2", secondary: "#4752c4" },
+  light: { primary: "#5865f2", secondary: "#4752c4" },
+};
+function copyAppearance(value) {
+  const out = { dark: {}, light: {} };
+  for (const theme of ["dark", "light"]) for (const key of ["primary", "secondary"]) {
+    const candidate = value?.[theme]?.[key];
+    out[theme][key] = typeof candidate === "string" && /^#[0-9a-fA-F]{6}$/.test(candidate) ? candidate : DEFAULT_APPEARANCE[theme][key];
+  }
+  return out;
+}
+function openAppearanceDialog() {
+  const draft = copyAppearance(S.appearance);
+  const save = h("button", { class: "btn primary", type: "button" }, "Salvar cores");
+  const feedback = h("div", { class: "form-msg", role: "status" });
+  const close = () => { applyThemeColors(S.appearance); overlay.remove(); };
+  const preview = h("div", { class: "appearance-preview" },
+    h("span", { class: "swatch", id: "appearancePrimarySwatch" }),
+    h("span", { class: "swatch", id: "appearanceSecondarySwatch" }),
+    h("span", null, "Prévia das cores principais e secundárias"));
+  const colorInput = (theme, key, label) => {
+    const field = h("label", { class: "color-field" }, h("span", null, label), h("input", { type: "color", value: draft[theme][key], "data-theme": theme, "data-color": key }));
+    return field;
+  };
+  const themeCard = (theme, title) => h("section", { class: "appearance-theme" },
+    h("h4", null, title), colorInput(theme, "primary", "Cor principal"), colorInput(theme, "secondary", "Cor secundária"));
+  const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } },
+    h("div", { class: "modal appearance-modal", role: "dialog", "aria-modal": "true" },
+      h("h3", null, "Personalizar aparência"),
+      h("p", null, "Escolha as cores principais do chat. Cada tema salva sua própria combinação, vinculada à sua conta."),
+      h("div", { class: "appearance-grid" }, themeCard("dark", "Modo escuro"), themeCard("light", "Modo claro")),
+      preview,
+      h("div", { class: "btns", style: "justify-content:space-between" },
+        h("button", { class: "btn ghost", type: "button", onclick: () => {
+          Object.assign(draft.dark, DEFAULT_APPEARANCE.dark); Object.assign(draft.light, DEFAULT_APPEARANCE.light);
+          overlay.querySelectorAll("input[type=color]").forEach((el) => { el.value = draft[el.dataset.theme][el.dataset.color]; });
+          updatePreview(); applyThemeColors(draft);
+        } }, "Restaurar padrão"),
+        h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancelar"), save)), feedback));
+  function updatePreview() {
+    const root = overlay.querySelector(".appearance-preview");
+    root.querySelectorAll(".swatch")[0].style.background = draft[document.documentElement.dataset.theme === "light" ? "light" : "dark"].primary;
+    root.querySelectorAll(".swatch")[1].style.background = draft[document.documentElement.dataset.theme === "light" ? "light" : "dark"].secondary;
+  }
+  overlay.querySelectorAll("input[type=color]").forEach((el) => el.addEventListener("input", () => {
+    draft[el.dataset.theme][el.dataset.color] = el.value;
+    applyThemeColors(draft); updatePreview();
+  }));
+  save.addEventListener("click", async () => {
+    save.disabled = true; feedback.textContent = "Salvando suas preferências...";
+    try {
+      await set(ref(db, `settings/${S.uid}/appearance`), draft);
+      S.appearance = copyAppearance(draft); applyThemeColors(S.appearance);
+      feedback.textContent = "Cores salvas na sua conta."; feedback.classList.add("ok");
+      setTimeout(() => overlay.remove(), 650);
+    } catch (e) {
+      console.error("Falha ao salvar aparência:", e);
+      feedback.textContent = "Não foi possível salvar. Verifique as regras de settings no Realtime Database.";
+      save.disabled = false;
+    }
+  });
+  document.body.append(overlay); updatePreview();
+}
+
+/* =====================  Menu, gaveta, tema  ===================== */
+const menuPop = $("menuPop");
+$("menuBtn").addEventListener("click", (e) => { e.stopPropagation(); menuPop.hidden = !menuPop.hidden; });
+document.addEventListener("click", (e) => {
+  if (!menuPop.hidden && !menuPop.contains(e.target)) menuPop.hidden = true;
+  if (!pop.hidden && !pop.contains(e.target)) hideEmoji();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { menuPop.hidden = true; hideEmoji(); closeDrawer(); closeProfile(); if (!e.defaultPrevented && S.reply) { S.reply = null; drawReplyBar(); } } });
+$("themeBtn").addEventListener("click", toggleTheme);
+$("appearanceBtn").addEventListener("click", () => { menuPop.hidden = true; openAppearanceDialog(); });
+$("logoutBtn").addEventListener("click", () => { typingOff(); logout(); });
+
+const closeDrawer = () => $("app").classList.remove("drawer");
+$("drawerBtn").addEventListener("click", () => $("app").classList.add("drawer"));
+$("scrim").addEventListener("click", closeDrawer);
+
+/* Redimensionar a barra lateral com mouse, toque ou teclado. */
+const sidebarResizer = $("sidebarResizer");
+function setSidebarWidth(width, persist = true) {
+  const bounded = Math.max(240, Math.min(520, Math.round(width)));
+  document.documentElement.style.setProperty("--sidebar-width", `${bounded}px`);
+  sidebarResizer.setAttribute("aria-valuenow", String(bounded));
+  if (persist) { try { localStorage.setItem("chat_sidebar_width", String(bounded)); } catch (_) {} }
+}
+const savedSidebarWidth = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-width"), 10) || 330;
+setSidebarWidth(savedSidebarWidth, false);
+let resizingSidebar = false;
+sidebarResizer.addEventListener("pointerdown", (e) => {
+  if (window.matchMedia("(max-width: 860px)").matches) return;
+  resizingSidebar = true; document.body.classList.add("resizing-sidebar");
+  sidebarResizer.setPointerCapture(e.pointerId); e.preventDefault();
+});
+sidebarResizer.addEventListener("pointermove", (e) => { if (resizingSidebar) setSidebarWidth(e.clientX); });
+function finishSidebarResize() { resizingSidebar = false; document.body.classList.remove("resizing-sidebar"); }
+sidebarResizer.addEventListener("pointerup", finishSidebarResize);
+sidebarResizer.addEventListener("pointercancel", finishSidebarResize);
+sidebarResizer.addEventListener("keydown", (e) => {
+  const current = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-width"), 10) || 330;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); setSidebarWidth(current + (e.key === "ArrowRight" ? 16 : -16)); }
+  if (e.key === "Home") { e.preventDefault(); setSidebarWidth(240); }
+  if (e.key === "End") { e.preventDefault(); setSidebarWidth(520); }
+});
+
+$("search").addEventListener("input", renderSide);
+$("search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("search").value = ""; renderSide(); } });
+$("newPill").addEventListener("click", () => { setScroll($("messages").scrollHeight, true); $("newPill").hidden = true; });
+$("messages").addEventListener("scroll", () => { if (nearBottom()) $("newPill").hidden = true; }, { passive: true });
+
+/* =====================  Listeners do banco  ===================== */
+onValue(ref(db, "usernames"), (snap) => {
+  S.byName = snap.val() || {};
+  S.names = {};
+  for (const [n, uid] of Object.entries(S.byName)) S.names[uid] = n;
+  renderSide(); renderHeader(); if (!S.editing) renderMessages();
+});
+
+onValue(ref(db, "status"), (snap) => {
+  S.status = snap.val() || {};
+  renderSide(); renderHeader();
+});
+
+onValue(ref(db, `users/${S.uid}/friends`), (snap) => {
+  S.friends = snap.val() || {};
+  renderSide(); renderComposer();
+});
+
+let firstReq = true;
+onValue(ref(db, `friendRequests/${S.uid}`), (snap) => {
+  const prev = Object.keys(S.requests);
+  S.requests = snap.val() || {};
+  if (!firstReq) {
+    const fresh = Object.keys(S.requests).filter((k) => !prev.includes(k));
+    if (fresh.length) toast(`${S.names[fresh[0]] || "Alguém"} quer ser seu amigo.`, "info");
+  }
+  firstReq = false;
+  renderSide();
+});
+
+// presença (onDisconnect é registrado ANTES de marcar online)
+onValue(ref(db, ".info/connected"), (snap) => {
+  S.connected = snap.val() === true;
+  renderConn();
+  if (S.connected) {
+    const r = ref(db, `status/${S.uid}`);
+    onDisconnect(r).set({ state: "offline", last_changed: serverTimestamp() })
+      .then(() => set(r, { state: "online", last_changed: serverTimestamp() }))
+      .catch((e) => console.error("presença", e));
+  }
+});
+
+// ban / logout forçado / silenciado
+guardSession(S.uid, profile, (p) => {
+  const was = S.muted;
+  S.muted = !!p.isBlocked;
+  if (was !== S.muted) { renderComposer(); toast(S.muted ? "Você foi silenciado." : "Você pode voltar a escrever.", S.muted ? "err" : "ok"); }
+});
+
+get(ref(db, `admins/${S.uid}`)).then((s) => {
+  S.isAdmin = s.val() === true;
+  $("adminLink").hidden = !S.isAdmin;
+  renderMessages();
+}).catch(() => {});
+
+onValue(ref(db, `blocks/${S.uid}`), (snap) => { S.blocks = snap.val() || {}; renderSide(); renderMessages(); });
+onValue(ref(db, `settings/${S.uid}/appearance`), (snap) => {
+  S.appearance = copyAppearance(snap.val() || DEFAULT_APPEARANCE);
+  applyThemeColors(S.appearance);
+});
+document.addEventListener("visibilitychange", markRead);
+window.addEventListener("focus", markRead);
+watchUserGroups();
+watchProfile(S.uid);
+const openPeer = () => { if (S.room.type === "dm") openProfile(S.room.uid); };
+$("roomAvatar").addEventListener("click", openPeer);
+$("roomTitle").addEventListener("click", openPeer);
+$("groupSettingsBtn").addEventListener("click", () => { if (S.room.type === "group") openGroupSettings(S.room.id); });
+$("me").addEventListener("click", () => openProfile(S.uid));
+
+/* início */
+renderMe(); renderHeader(); renderSide(); renderComposer(); autosize();
+subscribeMessages(); subscribeTyping();

@@ -548,3 +548,63 @@ textarea.input { height: auto; padding: 10px 14px; resize: vertical; min-height:
     .voice-panel-actions { align-self: flex-end; }
     .profile-preview .pc-status { max-width: 58%; }
 }
+
+/* ---------- Balões de outras pessoas: sempre visíveis, acompanham a cor do tema ---------- */
+.msg:not(.own) .bubble {
+    background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
+    border-color: color-mix(in srgb, var(--accent) 24%, var(--border));
+}
+:root[data-theme="light"] .msg:not(.own) .bubble {
+    background: color-mix(in srgb, var(--accent) 9%, #fff);
+    border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+    box-shadow: 0 1px 3px rgba(30, 33, 40, .08);
+}
+:root[data-theme="light"] .msg.own .bubble { box-shadow: 0 1px 3px rgba(30, 33, 40, .12); }
+
+/* ---------- Não lidas (estilo Discord) ---------- */
+.item.unread .title { font-weight: 800; }
+.item.unread .desc { color: var(--text); font-weight: 600; }
+.item .badge { flex: none; margin-left: 4px; min-width: 22px; height: 22px; border-radius: 99px; font-size: 12px; box-shadow: 0 0 0 2px var(--surface); }
+
+/* ---------- Player de voz ---------- */
+.voice-message { min-width: 0; }
+.vp { display: flex; align-items: center; gap: 10px; width: min(280px, 64vw); padding: 2px 0; }
+.vp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.vp-time { font-size: 11.5px; font-variant-numeric: tabular-nums; opacity: .8; }
+.vp-play, .vp-volbtn, .vp-mute {
+    display: inline-grid; place-items: center; flex: none; padding: 0; border: 0; color: inherit; background: transparent;
+    border-radius: 50%; transition: background .15s, filter .15s, transform .05s;
+}
+.vp-play { width: 38px; height: 38px; background: var(--accent); color: var(--accent-ink); }
+.msg.own .vp-play { background: rgba(255, 255, 255, .26); color: #fff; }
+.vp-play:hover { filter: brightness(1.1); }
+.vp-play:active, .vp-volbtn:active { transform: scale(.94); }
+.vp-play svg { width: 18px; height: 18px; }
+.vp-volbtn { width: 32px; height: 32px; }
+.vp-volbtn:hover, .vp-volbtn:focus-visible { background: color-mix(in srgb, currentColor 16%, transparent); }
+.vp-volbtn svg { width: 18px; height: 18px; }
+
+.sl { position: relative; display: block; flex: 1; min-width: 0; height: 18px; cursor: pointer; touch-action: none; }
+.sl-track { position: absolute; left: 0; right: 0; top: 50%; height: 6px; margin-top: -3px; border-radius: 99px; background: color-mix(in srgb, currentColor 24%, transparent); overflow: hidden; }
+.sl-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 99px; background: var(--accent); }
+.sl-thumb { position: absolute; top: 50%; left: 0; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.msg.own .sl-fill, .msg.own .sl-thumb { background: #fff; }
+.sl.v { flex: none; width: 18px; height: 96px; }
+.sl.v .sl-track { left: 50%; right: auto; top: 0; bottom: 0; width: 6px; height: auto; margin: 0 0 0 -3px; }
+.sl.v .sl-fill { left: 0; right: 0; top: auto; bottom: 0; width: auto; height: 0; }
+.sl.v .sl-thumb { top: auto; left: 50%; bottom: 0; margin: 0 0 -6px -6px; }
+
+.vp-vol { position: relative; flex: none; }
+.vp-pop {
+    position: absolute; bottom: calc(100% + 6px); right: -4px; z-index: 40; display: none; flex-direction: column; align-items: center; gap: 8px;
+    width: 38px; padding: 12px 0 6px; border-radius: 14px; color: var(--text);
+    background: var(--surface-2); border: 1px solid var(--border); box-shadow: var(--shadow);
+}
+.vp-pop.down { bottom: auto; top: calc(100% + 6px); }
+.vp-pop::after { content: ""; position: absolute; left: 0; right: 0; bottom: -8px; height: 8px; }
+.vp-pop.down::after { bottom: auto; top: -8px; }
+.vp-vol:hover .vp-pop, .vp-vol.open .vp-pop { display: flex; }
+.vp-pop .sl .sl-fill, .vp-pop .sl .sl-thumb { background: var(--accent); }
+.vp-mute { width: 28px; height: 28px; color: var(--muted); }
+.vp-mute:hover { background: var(--surface-3); color: var(--text); }
+.vp-mute svg { width: 16px; height: 16px; }
