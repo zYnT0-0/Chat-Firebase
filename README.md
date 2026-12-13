@@ -27,3 +27,16 @@ Arquivos: `index.html` (login), `register.html`, `chat.html`, `profile.html`, `a
 - A busca de usuários inclui sugestões aproximadas para pequenas diferenças de digitação.
 
 **Importante:** substitua as regras do Realtime Database pelo arquivo completo incluído nesta versão antes de usar os novos recursos. Não publique `storage.rules` nem ative o plano Blaze: esta versão mantém grupos, preferências e áudios curtos no Realtime Database.
+
+## Silenciar conversas e notificações
+- Cada conversa (chat global, grupo ou DM) tem um **sino** no topo: silencia por 1 hora, 8 horas, 1 semana ou até você reativar. Silenciada, a bolinha de não lidas continua, mas sem toast e sem aviso do sistema. Um sininho riscado aparece ao lado do nome na barra lateral. A escolha fica em `settings/UID/mutes`, então vale em todos os seus aparelhos.
+- Mensagem nova em outra conversa: aparece um toast (toque para abrir). Com o app em segundo plano, aparece uma **notificação do sistema** (clicar abre a conversa certa).
+- A permissão é pedida uma vez, com um toast. Depois dá para gerenciar em **Menu > Notificações** (inclui botão de teste). No iPhone/iPad é preciso instalar o app na tela inicial antes.
+- Limite: sem servidor de push (exigiria plano Blaze), os avisos só chegam com o app aberto ou em segundo plano, não com ele totalmente fechado.
+- **Publique de novo o `database.rules.json`** (foi adicionado `settings/UID/mutes`) e suba o `sw.js` novo; depois recarregue o app uma vez para atualizar o cache.
+
+## Limite de envio, busca e atalhos
+- **Painel admin > Chat global**: escolha o limite de envio (1 mensagem a cada 3 s, 5 s, 10 s, 30 s ou 1 min; admins não são limitados) e, se quiser, feche o chat global para escrita. Isso é imposto pelas regras do banco (`config/global` e `globalLast/UID`), não só pelo navegador.
+- **Ctrl+K** busca nas mensagens já carregadas da conversa aberta (ignora acentos); "Carregar anteriores" traz mais histórico.
+- **Menu > Configurações** (ou Ctrl+/) lista os atalhos de teclado e leva às notificações. Nada de dicas de atalho na tela do chat.
+- Publique de novo o `database_rules.json` (novos nós `config` e `globalLast`, `settings/UID/mutes`, e a regra de `messages` atualizada).

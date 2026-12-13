@@ -17,6 +17,19 @@
 
   <div class="stats" id="stats"></div>
 
+  <div class="card" id="globalCfg">
+    <h3>Chat global</h3>
+    <div class="field">
+      <label for="gSlow">Limite de envio (1 mensagem a cada...)</label>
+      <select class="input" id="gSlow">
+        <option value="0">Sem limite</option><option value="3">3 segundos</option><option value="5">5 segundos</option>
+        <option value="10">10 segundos</option><option value="30">30 segundos</option><option value="60">1 minuto</option>
+      </select>
+      <span class="hint">Vale para todos, menos administradores.</span>
+    </div>
+    <label style="display:flex;align-items:center;gap:10px;cursor:pointer"><input type="checkbox" id="gLock" /> Fechar o chat global (só administradores escrevem)</label>
+  </div>
+
   <div class="tabs" role="tablist">
     <button class="on" id="tabUsers" role="tab">Usuários</button>
     <button id="tabMsgs" role="tab">Mensagens</button>
@@ -111,6 +124,13 @@ onValue(query(ref(db, "messages"), limitToLast(50)), (s) => {
   msgs = []; s.forEach((c) => { msgs.push({ id: c.key, ...c.val() }); }); renderMsgs();
 });
 $("filter").addEventListener("input", renderUsers);
+
+// controle do chat global (limite de envio e fechar o chat)
+onValue(ref(db, "config/global"), (s) => { const v = s.val() || {}; $("gSlow").value = String(v.slowMode || 0); $("gLock").checked = v.locked === true; });
+const saveCfg = () => update(ref(db, "config/global"), { slowMode: Number($("gSlow").value) || null, locked: $("gLock").checked || null })
+  .then(() => toast("Chat global atualizado.", "ok")).catch((e) => toast("Erro: " + e.message, "err"));
+$("gSlow").addEventListener("change", saveCfg);
+$("gLock").addEventListener("change", saveCfg);
 
 const tabs = { users: [$("tabUsers"), $("usersCard")], msgs: [$("tabMsgs"), $("msgsCard")] };
 for (const [k, [btn]] of Object.entries(tabs)) btn.addEventListener("click", () => {

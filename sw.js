@@ -1,6 +1,6 @@
 // Service worker do app: guarda o "esqueleto" do site para abrir rápido e instalar como app.
 // O chat em si (Firebase) sempre usa a rede.
-const CACHE = "chat-shell-v1";
+const CACHE = "chat-shell-v2";
 const SHELL = ["/", "/index.html", "/chat.html", "/register.html", "/profile.html", "/admin.html", "/style.css",
   "/js/firebase.js", "/js/ui.js", "/js/chat.js", "/icons/icon-192.png", "/icons/icon-512.png"];
 
@@ -20,4 +20,16 @@ self.addEventListener("fetch", (e) => {
       return res;
     }).catch(() => caches.match(req).then((r) => r || caches.match("/chat.html")))
   );
+});
+
+// clique numa notificação: foca o app já aberto (e abre a conversa) ou abre uma janela nova
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const d = e.notification.data || {};
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+    for (const c of list) {
+      if ("focus" in c) { c.postMessage({ type: "open-room", key: d.key }); return c.focus(); }
+    }
+    return self.clients.openWindow(d.url || "/chat.html");
+  }));
 });

@@ -613,3 +613,26 @@ textarea.input { height: auto; padding: 10px 14px; resize: vertical; min-height:
 .group-log { display: grid; gap: 6px; max-height: 50vh; overflow: auto; margin: 10px 0 14px; }
 .log-row { padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 13.5px; }
 .log-row small { color: var(--muted); }
+/* ---------- Silenciar conversa ---------- */
+.mute-ind { display: inline-flex; vertical-align: -2px; margin-left: 6px; color: var(--muted); }
+.mute-ind svg { width: 13px; height: 13px; }
+#muteBtn.is-muted { color: var(--warn); }
+.mute-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+.mute-opts .btn.primary { grid-column: 1 / -1; }
+.toast.clickable { cursor: pointer; }
+.toast.clickable:hover { background: var(--surface-3); }
+
+/* ---------- Busca de mensagens, configurações e atalhos ---------- */
+.overlay.ms-modal { align-items: start; padding-top: 10vh; }
+.modal.ms-modal { max-width: 560px; padding: 14px; }
+.ms-list { max-height: 50vh; overflow-y: auto; margin: 10px 0 6px; }
+.ms-row { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 9px 10px; border-radius: 10px; }
+.ms-row:hover, .ms-row.on { background: var(--surface-3); }
+.ms-head { display: flex; gap: 8px; align-items: baseline; }
+.ms-head small { color: var(--muted); }
+.ms-txt { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-txt mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--text); border-radius: 3px; padding: 0 1px; }
+.ms-foot { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 12.5px; }
+.modal.settings-modal { max-width: 520px; }
+.kbd-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.kbd-keys { font-family: var(--mono); font-size: 12.5px; background: var(--surface-3); border-radius: 8px; padding: 2px 8px; white-space: nowrap; }

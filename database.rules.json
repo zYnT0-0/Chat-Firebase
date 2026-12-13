@@ -55,8 +55,8 @@
     "messages": {
       ".read": "auth != null && root.child('users/' + auth.uid + '/isBanned').val() !== true",
       "$id": {
-        ".write": "auth != null && (root.child('admins/' + auth.uid).val() === true || (root.child('users/' + auth.uid + '/isBanned').val() !== true && root.child('users/' + auth.uid + '/isBlocked').val() !== true && ((!data.exists() && newData.child('userId').val() === auth.uid) || (data.exists() && data.child('userId').val() === auth.uid))))",
-        ".validate": "!newData.exists() || (newData.hasChildren(['userId', 'username', 'text', 'timestamp']) && newData.child('text').val().length > 0 && newData.child('username').val() === root.child('users/' + newData.child('userId').val() + '/username').val() && (data.exists() ? (newData.child('userId').val() === data.child('userId').val() && newData.child('timestamp').val() === data.child('timestamp').val()) : (newData.child('userId').val() === auth.uid && newData.child('timestamp').val() === now)))",
+        ".write": "auth != null && (root.child('admins/' + auth.uid).val() === true || (root.child('users/' + auth.uid + '/isBanned').val() !== true && root.child('users/' + auth.uid + '/isBlocked').val() !== true && ((!data.exists() && newData.child('userId').val() === auth.uid && root.child('config/global/locked').val() !== true && (!root.child('config/global/slowMode').exists() || !root.child('globalLast/' + auth.uid).exists() || now - root.child('globalLast/' + auth.uid).val() >= root.child('config/global/slowMode').val() * 1000)) || (data.exists() && data.child('userId').val() === auth.uid))))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['userId', 'username', 'text', 'timestamp']) && newData.child('text').val().length > 0 && newData.child('username').val() === root.child('users/' + newData.child('userId').val() + '/username').val() && (data.exists() ? (newData.child('userId').val() === data.child('userId').val() && newData.child('timestamp').val() === data.child('timestamp').val()) : (newData.child('userId').val() === auth.uid && newData.child('timestamp').val() === now && (!root.child('config/global/slowMode').exists() || newData.parent().parent().child('globalLast').child(auth.uid).val() === now))))",
         "userId": {
           ".validate": "newData.isString()"
         },
@@ -367,6 +367,11 @@
             ".validate": false
           }
         },
+        "mutes": {
+          "$key": {
+            ".validate": "$key.length <= 120 && (newData.val() === true || newData.isNumber())"
+          }
+        },
         "$other": {
           ".validate": false
         }
@@ -412,6 +417,28 @@
             ".validate": false
           }
         }
+      }
+    },
+    "config": {
+      "global": {
+        ".read": "auth != null",
+        ".write": "auth != null && root.child('admins/' + auth.uid).val() === true",
+        "slowMode": {
+          ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0 && newData.val() <= 3600)"
+        },
+        "locked": {
+          ".validate": "!newData.exists() || newData.isBoolean()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "globalLast": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.val() === now"
       }
     }
   }

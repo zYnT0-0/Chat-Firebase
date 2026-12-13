@@ -6,6 +6,7 @@ import {
   h, hue, hydrateIcons, iconEl, avatar, toast, confirmDialog, toggleTheme,
   timeHM, dayKey, dayLabel, renderMarkdown, resizeImage, applyThemeColors
 } from "./ui.js";
+import { initExtras } from "./extras.js";
 
 const $ = (id) => document.getElementById(id);
 hydrateIcons();
@@ -26,6 +27,7 @@ const S = {
   sent: new Set(),     // pedidos enviados nesta sessão
   reply: null,         // mensagem sendo respondida
   blocks: {},          // uid -> true (quem eu bloqueei)
+  mutes: {},           // chave da conversa -> true (até reativar) ou timestamp de fim
   groups: {},          // groupId -> metadados dos grupos dos quais participo
   userGroupIds: {},     // groupId -> true
   groupUnsubs: {},     // listeners de metadados de grupos
@@ -93,6 +95,12 @@ function startUnread(u) {
       setRead(k, arr.length ? arr[arr.length - 1].id : "-");
       return startUnread(u);
     }
+    const prevMax = u.maxId;
+    if (arr.length) u.maxId = arr[arr.length - 1].id;
+    if (prevMax !== undefined) {
+      const fresh = arr.filter((m) => m.id > prevMax && m.userId !== S.uid && !S.blocks[m.userId]);
+      if (fresh.length) notifyIncoming(k, u.room, fresh);
+    }
     const before = u.count + "|" + u.last;
     if (roomKey(S.room) === k) { u.count = 0; u.last = null; }
     else {
@@ -123,6 +131,123 @@ function unreadView(key, fallback) {
   if (u && u.count > 0) return { desc: u.last, badge: h("span", { class: "badge", "aria-label": u.count + " mensagens não lidas" }, u.count > 99 ? "99+" : String(u.count)) };
   return { desc: fallback, badge: null };
 }
+
+/* =====================  Silenciar e notificações  ===================== */
+// Silenciar = a bolinha de não lidas continua, mas sem toast e sem aviso do sistema.
+// Fica salvo na conta (settings/UID/mutes), então vale em todos os seus aparelhos.
+const MUTE_OPTIONS = [["1 hora", 3600e3], ["8 horas", 8 * 3600e3], ["1 semana", 7 * 86400e3], ["Até eu reativar", true]];
+const isMutedKey = (k) => { const v = S.mutes[k]; return v === true || (typeof v === "number" && v > Date.now()); };
+const muteIcon = (k) => (isMutedKey(k) ? h("span", { class: "mute-ind", title: "Silenciada" }, iconEl("bellOff")) : null);
+async function setMute(k, value) {
+  const r = ref(db, `settings/${S.uid}/mutes/${k}`);
+  try { if (value == null) await remove(r); else await set(r, value); return true; }
+  catch (e) { console.error(e); toast("Não foi possível salvar. Publique as regras novas do banco.", "err"); return false; }
+}
+function roomFromKey(k) {
+  if (k === "global") return { type: "global", id: "global", title: "Chat global" };
+  if (k.startsWith("g:")) { const g = S.groups[k.slice(2)]; return g ? { type: "group", id: g.id, title: g.name, photo: g.photo } : null; }
+  if (k.startsWith("d:")) {
+    const id = k.slice(2), uid = id.split("_").find((x) => x !== S.uid);
+    return uid ? { type: "dm", id, uid, title: S.names[uid] || "Conversa" } : null;
+  }
+  return null;
+}
+function roomTitleFor(room) {
+  if (room.type === "global") return "Chat global";
+  if (room.type === "group") return (S.groups[room.id] && S.groups[room.id].name) || "Grupo";
+  const uid = String(room.id).split("_").find((x) => x !== S.uid);
+  return S.names[uid] || "Conversa";
+}
+let pendingOpen = null;
+function openByKey(k) {
+  const room = roomFromKey(k);
+  if (room && (room.type !== "group" || isGroupMember(room.id))) { pendingOpen = null; openRoom(room); return true; }
+  return false;
+}
+function tryPendingOpen() { if (pendingOpen && openByKey(pendingOpen)) { pendingOpen = null; } }
+
+async function systemNotify(title, body, key) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  const opts = { body, tag: key, renotify: true, icon: "icons/icon-192.png", badge: "icons/icon-192.png", data: { key, url: "/chat.html?open=" + encodeURIComponent(key) } };
+  try {
+    const reg = navigator.serviceWorker && (await navigator.serviceWorker.ready);
+    if (reg) return await reg.showNotification(title, opts);
+  } catch (e) { /* tenta o modo simples */ }
+  try { const n = new Notification(title, opts); n.onclick = () => { window.focus(); openByKey(key); n.close(); }; } catch (e) { /* ignora */ }
+}
+
+function notifyIncoming(k, room, fresh) {
+  if (isMutedKey(k)) return;
+  if (document.visibilityState === "visible" && roomKey(S.room) === k) return;   // já está vendo
+  const last = fresh[fresh.length - 1];
+  const title = roomTitleFor(room);
+  const what = last.audioData ? "🎙️ Mensagem de voz" : String(last.text || "").replace(/\s+/g, " ").trim().slice(0, 100);
+  const who = room.type === "dm" ? "" : (last.username || "?") + ": ";
+  const body = fresh.length > 1 ? `${fresh.length} novas mensagens · ${who}${what}` : who + what;
+  if (document.visibilityState === "visible") toast(`${title} — ${body}`, "info", 5000, () => openByKey(k));
+  else systemNotify(title, body, k);
+}
+
+function openMuteDialog() {
+  const room = S.room, k = roomKey(room), title = roomTitleFor(room), v = S.mutes[k];
+  const muted = isMutedKey(k);
+  const until = v === true ? "até você reativar" : "até " + new Date(v).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+  const pick = async (value) => {
+    close();
+    if (await setMute(k, value)) toast(value == null ? "Avisos reativados." : "Conversa silenciada.", "ok");
+  };
+  const ov = h("div", { class: "overlay", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true" },
+      h("h3", null, (muted ? "Silenciada: " : "Silenciar ") + title),
+      h("p", null, muted ? `Sem avisos ${until}. As mensagens e a bolinha de não lidas continuam aparecendo.`
+                         : "Você continua vendo as mensagens e a bolinha de não lidas, mas sem toast e sem aviso do sistema."),
+      h("div", { class: "mute-opts" },
+        muted ? h("button", { class: "btn primary", type: "button", onclick: () => pick(null) }, "Reativar avisos") : null,
+        ...MUTE_OPTIONS.map(([label, dur]) => h("button", { class: "btn", type: "button", onclick: () => pick(dur === true ? true : Date.now() + dur) }, label))),
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Fechar"))));
+  document.addEventListener("keydown", onKey);
+  document.body.append(ov);
+}
+function drawMuteBtn() {
+  const b = $("muteBtn"); if (!b) return;
+  const m = isMutedKey(roomKey(S.room));
+  b.replaceChildren(iconEl(m ? "bellOff" : "bell"));
+  b.title = m ? "Conversa silenciada" : "Silenciar conversa";
+  b.setAttribute("aria-label", b.title);
+  b.classList.toggle("is-muted", m);
+}
+
+function openNotifyDialog() {
+  const supported = "Notification" in window;
+  const iosBrowser = /iPhone|iPad|iPod/.test(navigator.userAgent) && !window.matchMedia("(display-mode: standalone)").matches && !navigator.standalone;
+  const body = h("div");
+  let ov;
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+  const draw = () => {
+    const perm = supported ? Notification.permission : "unsupported";
+    const text = {
+      granted: "Ativadas neste aparelho. Você recebe avisos das conversas não silenciadas quando o app estiver em segundo plano.",
+      denied: "Bloqueadas. Libere as notificações deste site/app nas configurações do navegador ou do sistema e abra esta tela de novo.",
+      default: "Ainda não ativadas neste aparelho. Ative para ser avisado de mensagens novas fora da conversa aberta.",
+      unsupported: iosBrowser ? "No iPhone/iPad, instale o app (Compartilhar > Adicionar à Tela de Início) e abra por lá para poder ativar." : "Este navegador não oferece notificações.",
+    }[perm];
+    body.replaceChildren(
+      h("p", null, text),
+      perm === "default" ? h("button", { class: "btn primary", type: "button", onclick: async () => { try { await Notification.requestPermission(); } catch (e) { /* ignora */ } draw(); } }, "Ativar notificações") : null,
+      perm === "granted" ? h("button", { class: "btn", type: "button", onclick: () => systemNotify("Chat", "As notificações estão funcionando.", "test") }, "Enviar teste") : null,
+      h("p", { class: "hint", style: "margin-top:14px" }, "Os avisos chegam com o app aberto ou em segundo plano. Com o app totalmente fechado não dá para receber, pois isso exigiria um servidor de push. Para parar os avisos de uma conversa, use o sino no topo dela."));
+  };
+  draw();
+  ov = h("div", { class: "overlay", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true" }, h("h3", null, "Notificações"), body,
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Fechar"))));
+  document.addEventListener("keydown", onKey);
+  document.body.append(ov);
+}
+
 /* perfis (foto, bio, status) carregados sob demanda */
 const P = {};
 const watching = new Set();
@@ -216,6 +341,7 @@ function renderHeader() {
     $("roomAvatar").replaceChildren(av(r.uid, r.title, { online: isOnline(r.uid) }));
     document.title = r.title + " — Chat";
   }
+  drawMuteBtn();
 }
 
 function secTitle(text, count) {
@@ -289,7 +415,7 @@ function renderSide() {
     const gv = unreadView("global", "Todos os usuários");
     out.push(h("button", { class: "item" + (S.room.type === "global" ? " active" : "") + (gv.badge ? " unread" : ""), onclick: () => openRoom({ type: "global", id: "global", title: "Chat global" }) },
       h("div", { class: "avatar", style: "background:var(--own)" }, iconEl("hash")),
-      h("div", { class: "meta" }, h("div", { class: "title" }, "Chat global"), h("div", { class: "desc" }, gv.desc)), gv.badge));
+      h("div", { class: "meta" }, h("div", { class: "title" }, "Chat global", muteIcon("global")), h("div", { class: "desc" }, gv.desc)), gv.badge));
 
     out.push(h("div", { class: "side-section-head" }, secTitle("Grupos", Object.keys(S.groups).length),
       h("button", { class: "btn icon sm ghost", type: "button", title: "Criar grupo", "aria-label": "Criar grupo", onclick: createGroupDialog }, iconEl("plus"))));
@@ -300,7 +426,7 @@ function renderSide() {
       const uv = unreadView("g:" + group.id, `${Object.keys(group.members || {}).length} membros`);
       out.push(h("button", { class: "item" + (active ? " active" : "") + (uv.badge ? " unread" : ""), onclick: () => openRoom({ type: "group", id: group.id, title: group.name, photo: group.photo }) },
         avatar(group.name || "G", { photo: group.photo }),
-        h("div", { class: "meta" }, h("div", { class: "title" }, group.name || "Grupo"), h("div", { class: "desc" }, uv.desc)), uv.badge));
+        h("div", { class: "meta" }, h("div", { class: "title" }, group.name || "Grupo", muteIcon("g:" + group.id)), h("div", { class: "desc" }, uv.desc)), uv.badge));
     }
 
     const reqs = Object.keys(S.requests);
@@ -326,11 +452,12 @@ function renderSide() {
       const dv = unreadView("d:" + roomIdFor(S.uid, uid), (P[uid] || {}).status || (isOnline(uid) ? "Online" : "Offline"));
       out.push(h("button", { class: "item" + (active ? " active" : "") + (dv.badge ? " unread" : ""), onclick: () => openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: n }) },
         av(uid, n, { online: isOnline(uid) }),
-        h("div", { class: "meta" }, h("div", { class: "title" }, n), h("div", { class: "desc" }, dv.desc)), dv.badge));
+        h("div", { class: "meta" }, h("div", { class: "title" }, n, muteIcon("d:" + roomIdFor(S.uid, uid))), h("div", { class: "desc" }, dv.desc)), dv.badge));
     }
   }
   $("sideScroll").replaceChildren(...out);
   drawProfile();
+  tryPendingOpen();
 }
 
 /* =====================  Amizades  ===================== */
@@ -607,7 +734,7 @@ function subscribeMessages() {
     snap.forEach((c) => { arr.push({ id: c.key, ...c.val() }); });
     const lastPrev = S.msgs && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
     S.msgs = arr; S.error = false;
-    if (lastPrev) for (const m of arr) if (m.id > lastPrev && m.userId !== S.uid && !S.blocks[m.userId] && mentionsMe(m.text)) toast(`${m.username} mencionou você`, "info");
+    if (lastPrev) for (const m of arr) if (m.id > lastPrev && m.userId !== S.uid && !S.blocks[m.userId] && mentionsMe(m.text) && !isMutedKey(roomKey(room))) toast(`${m.username} mencionou você`, "info");
     renderMessages();
     markRead();
   }, (err) => {
@@ -1033,6 +1160,11 @@ function stopVoiceRecording() {
 const DEFAULT_PLACEHOLDER = $("input").placeholder;
 let slowTimer = null, lastSlowWait = false;
 function slowRemaining() {
+  if (S.room.type === "global") {
+    const gs = (S.cfg && S.cfg.slowMode) || 0;
+    if (S.isAdmin || !gs || typeof S.globalLast !== "number") return 0;
+    return Math.max(0, gs * 1000 - (Date.now() + S.offset - S.globalLast));
+  }
   if (S.room.type !== "group" || isGroupAdmin(S.room.id)) return 0;
   const slow = Number(S.groups[S.room.id] && S.groups[S.room.id].settings && S.groups[S.room.id].settings.slowMode) || 0;
   if (!slow || typeof S.groupLast !== "number") return 0;
@@ -1055,7 +1187,8 @@ const slowBlocked = () => {
 function renderComposer() {
   const dmLost = S.room.type === "dm" && !S.friends[S.room.uid];
   const groupLost = S.room.type === "group" && !isGroupMember(S.room.id);
-  const off = S.muted || dmLost || groupLost;
+  const globalLocked = S.room.type === "global" && !S.isAdmin && !!(S.cfg && S.cfg.locked);
+  const off = S.muted || dmLost || groupLost || globalLocked;
   const recording = !!voiceRecorder && voiceRecorder.state === "recording";
   const voiceLocked = voiceRequestPending || recording || !!voicePendingBlob || sendingVoice;
   $("input").disabled = off || voiceLocked;
@@ -1068,7 +1201,7 @@ function renderComposer() {
   $("voiceBtn").classList.toggle("recording", recording);
   const b = $("banner");
   b.hidden = !off;
-  b.textContent = S.muted ? "Você foi silenciado por um administrador e não pode enviar mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : "";
+  b.textContent = S.muted ? "Você foi silenciado por um administrador e não pode enviar mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : globalLocked ? "O chat global está fechado para mensagens no momento." : "";
   if (off && recording) cancelVoiceDraft();
 }
 
@@ -1198,6 +1331,8 @@ async function sendVoice() {
     if (sentReply) data.replyTo = sentReply;
     if (S.room.type === "group" && base === msgBase()) {
       await update(ref(db), { [`${base}/${messageRef.key}`]: data, [`groupLast/${S.room.id}/${S.uid}`]: serverTimestamp() });
+    } else if (base === "messages") {
+      await update(ref(db), { [`${base}/${messageRef.key}`]: data, [`globalLast/${S.uid}`]: serverTimestamp() });
     } else await set(messageRef, data);
     if (base === msgBase()) S.stick = true;
     if (sentReply && S.reply && S.reply.id === sentReply.id) { S.reply = null; drawReplyBar(); }
@@ -1243,6 +1378,9 @@ async function send() {
     if (isGroup) {
       const id = push(ref(db, base)).key;
       await update(ref(db), { [`${base}/${id}`]: data, [`groupLast/${gid}/${S.uid}`]: serverTimestamp() });
+    } else if (base === "messages") {
+      const id = push(ref(db, base)).key;
+      await update(ref(db), { [`${base}/${id}`]: data, [`globalLast/${S.uid}`]: serverTimestamp() });
     } else await push(ref(db, base), data);
   } catch (e) {
     console.error(e);
@@ -1547,3 +1685,32 @@ $("me").addEventListener("click", () => openProfile(S.uid));
 /* início */
 renderMe(); renderHeader(); renderSide(); renderComposer(); autosize();
 subscribeMessages(); subscribeTyping();
+
+/* =====================  Silenciar / notificações: ligações  ===================== */
+$("muteBtn").addEventListener("click", openMuteDialog);
+$("notifyBtn").addEventListener("click", () => { menuPop.hidden = true; openNotifyDialog(); });
+onValue(ref(db, `settings/${S.uid}/mutes`), (snap) => { S.mutes = snap.val() || {}; renderSide(); drawMuteBtn(); }, () => {});
+// silêncio por tempo vence sozinho: atualiza os ícones a cada minuto, se houver algum
+setInterval(() => { if (Object.values(S.mutes).some((v) => typeof v === "number")) { renderSide(); drawMuteBtn(); } }, 60000);
+
+// clique numa notificação do sistema: abre a conversa certa
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (ev) => {
+    if (ev.data && ev.data.type === "open-room" && typeof ev.data.key === "string") { pendingOpen = ev.data.key; tryPendingOpen(); }
+  });
+}
+{
+  const q = new URLSearchParams(location.search).get("open");
+  if (q) { pendingOpen = q; history.replaceState(null, "", location.pathname); setTimeout(() => { pendingOpen = null; }, 10000); }
+}
+// pede permissão uma única vez, com um toque do usuário (exigência dos navegadores)
+setTimeout(() => {
+  try {
+    if ("Notification" in window && Notification.permission === "default" && !localStorage.getItem("chat_notify_asked")) {
+      localStorage.setItem("chat_notify_asked", "1");
+      toast("Quer ser avisado de mensagens novas? Toque aqui para ativar as notificações.", "info", 10000, () => { Notification.requestPermission().catch(() => {}); });
+    }
+  } catch (e) { /* ignora */ }
+}, 5000);
+
+initExtras({ S, openRoom, jumpTo, loadMore, slowTick, renderComposer, openNotifyDialog, openMuteDialog });
