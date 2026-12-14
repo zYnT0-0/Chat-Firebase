@@ -1224,8 +1224,11 @@ onValue(ref(db, "config/banner"), (s) => {
   const v = s.val(), bar = $("gBanner");
   let dismissed = null; try { dismissed = localStorage.getItem("chat_banner_dismissed"); } catch (e) { /* ignora */ }
   if (!v || !v.text || String(v.at) === dismissed) { bar.hidden = true; bar.replaceChildren(); return; }
-  bar.className = "g-banner " + (v.level === "warn" ? "warn" : "info");
-  bar.replaceChildren(h("span", null, v.text),
+  const warn = v.level === "warn";
+  bar.className = "g-banner " + (warn ? "warn" : "info");
+  bar.replaceChildren(
+    h("span", { class: "notice-ic" }, iconEl(warn ? "alert" : "info")),
+    h("div", { class: "notice-body" }, h("div", { class: "notice-title" }, warn ? "Atenção" : "Aviso da administração"), h("div", { class: "notice-text" }, v.text)),
     h("button", { class: "btn icon sm ghost", type: "button", "aria-label": "Dispensar aviso", onclick: () => { try { localStorage.setItem("chat_banner_dismissed", String(v.at)); } catch (e) { /* ignora */ } bar.hidden = true; } }, iconEl("x")));
   bar.hidden = false;
 }, () => {});
@@ -1355,7 +1358,7 @@ function drawSeen() {
   const col = $("messages").querySelector(`[data-id="${CSS.escape(last.id)}"] .col`);
   if (!col) return;
   const seen = typeof last.timestamp === "number" && S.peerSeen >= last.timestamp;
-  col.append(h("div", { class: "seen-mark" + (seen ? " on" : "") }, seen ? "✓✓ Visto às " + timeHM(S.peerSeen) : "✓ Enviado"));
+  col.append(h("div", { class: "seen-mark" + (seen ? " on" : "") }, seen ? "Visto às " + timeHM(S.peerSeen) : "Enviado"));
 }
 
 /* =====================  Mensagens fixadas e enquetes  ===================== */
@@ -1674,7 +1677,9 @@ function renderComposer() {
   $("voiceBtn").classList.toggle("recording", recording);
   const b = $("banner");
   b.hidden = !off;
-  b.textContent = S.muted ? (S.mutedUntil > Date.now() + S.offset && !S.blockedFlag ? `Você está silenciado até ${timeHM(S.mutedUntil)}${dayKey(S.mutedUntil) !== dayKey(Date.now()) ? " de " + dayLabel(S.mutedUntil).toLowerCase() : ""}.` : "Você foi silenciado por um administrador e não pode enviar mensagens.") : S.room.type === "dm" && S.restr.dms ? "Um administrador bloqueou você de enviar mensagens privadas." : S.room.type === "group" && S.restr.groups ? "Um administrador bloqueou você de escrever em grupos." : dmBlocked ? "Esse usuário não pode receber mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : globalLocked ? "O chat global está fechado para mensagens no momento." : "";
+  const bannerText = S.muted ? (S.mutedUntil > Date.now() + S.offset && !S.blockedFlag ? `Você está silenciado até ${timeHM(S.mutedUntil)}${dayKey(S.mutedUntil) !== dayKey(Date.now()) ? " de " + dayLabel(S.mutedUntil).toLowerCase() : ""}.` : "Você foi silenciado por um administrador e não pode enviar mensagens.") : S.room.type === "dm" && S.restr.dms ? "Um administrador bloqueou você de enviar mensagens privadas." : S.room.type === "group" && S.restr.groups ? "Um administrador bloqueou você de escrever em grupos." : dmBlocked ? "Esse usuário não pode receber mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : globalLocked ? "O chat global está fechado para mensagens no momento." : "";
+  b.className = "banner " + (/silenciado|bloqueou/.test(bannerText) ? "danger" : "warn");
+  b.replaceChildren(h("span", { class: "notice-ic" }, iconEl(/silenciado|bloqueou/.test(bannerText) ? "alert" : "info")), h("div", { class: "notice-body" }, h("div", { class: "notice-title" }, /silenciado|bloqueou/.test(bannerText) ? "Envio bloqueado" : "Conversa indisponível"), h("div", { class: "notice-text" }, bannerText)));
   if (off && recording) cancelVoiceDraft();
 }
 

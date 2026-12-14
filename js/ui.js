@@ -45,12 +45,14 @@ const ICONS = {
   down: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18h1.2a1.8 1.8 0 0 0 1.4-3c-.6-.7-.1-1.8.9-1.8H18a3 3 0 0 0 3-3c0-5-4-10.2-9-10.2Z"/><circle cx="7.5" cy="10" r="1"/><circle cx="10" cy="6.5" r="1"/><circle cx="15" cy="7.5" r="1"/><circle cx="17" cy="12" r="1"/>',
-  settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.3 1-1.4 2.4-1.6-.6a8 8 0 0 1-1.7 1l-.3 1.7h-2.8l-.3-1.7a8 8 0 0 1-1.7-1l-1.6.6-1.4-2.4 1.3-1a8 8 0 0 1 0-2l-1.3-1 1.4-2.4 1.6.6a8 8 0 0 1 1.7-1l.3-1.7h2.8l.3 1.7a8 8 0 0 1 1.7 1l1.6-.6 1.4 2.4-1.3 1a8 8 0 0 1 0 2Z"/>',
+  settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   pin: '<path d="M12 17v5M9 3h6l-1 7 3 3H7l3-3Z"/>',
   poll: '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
   flag: '<path d="M4 22V4M4 4h13l-2.5 4L17 12H4"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
   bellOff: '<path d="M8.7 3A6 6 0 0 1 18 8c0 2.6.4 4.5.9 5.8M17 17H3s3-2 3-9c0-.7.1-1.3.3-1.9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0M2 2l20 20"/>',
 };
 export function iconEl(name) {
@@ -142,7 +144,7 @@ export function resizeImage(file, size = 128) {
 export function toast(text, type = "info", ms = 4200, onClick = null) {
   let box = document.querySelector(".toasts");
   if (!box) { box = h("div", { class: "toasts", role: "status", "aria-live": "polite" }); document.body.append(box); }
-  const t = h("div", { class: "toast " + type + (onClick ? " clickable" : "") }, h("div", { class: "t" }, text));
+  const t = h("div", { class: "toast " + type + (onClick ? " clickable" : "") }, h("span", { class: "toast-ic" }, iconEl(type === "ok" ? "check" : type === "err" ? "alert" : "info")), h("div", { class: "t" }, text));
   if (onClick) t.addEventListener("click", () => { t.remove(); onClick(); });
   box.append(t);
   setTimeout(() => t.remove(), ms);

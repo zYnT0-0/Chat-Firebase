@@ -749,3 +749,28 @@ html { background: var(--bg); }
 .rstr-list label { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); cursor: pointer; }
 .word-chip { display: inline-flex; align-items: center; gap: 6px; margin: 3px; padding: 3px 6px 3px 10px; border-radius: 99px; background: var(--surface-3); font-size: 13px; }
 .word-chip button { border: 0; background: none; color: var(--danger); font-weight: 700; padding: 0 2px; }
+/* =========================================================
+   Avisos e informações com cara de alerta
+   ========================================================= */
+.notice-ic { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: var(--nc); background: color-mix(in srgb, var(--nc) 20%, transparent); }
+.notice-ic svg { width: 17px; height: 17px; }
+.notice-body { flex: 1; min-width: 0; }
+.notice-title { font-size: 11.5px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: var(--nc); margin-bottom: 1px; }
+.notice-text { font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+
+/* aviso acima do campo de mensagem (silenciado, bloqueado, grupo saído...) */
+.banner { --nc: var(--danger); display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--nc) 35%, var(--border)); border-left: 4px solid var(--nc); background: color-mix(in srgb, var(--nc) 11%, var(--surface)); animation: pop .2s ease-out; }
+.banner.warn { --nc: var(--warn); }
+
+/* aviso global do administrador */
+.g-banner { --nc: var(--accent); align-items: center; gap: 12px; padding: 10px 14px; border-left: 4px solid var(--nc); background: color-mix(in srgb, var(--nc) 12%, var(--surface)); }
+.g-banner.warn { --nc: var(--warn); background: color-mix(in srgb, var(--nc) 14%, var(--surface)); }
+.g-banner .notice-ic { flex: none; }
+.g-banner .notice-body { flex: 1; }
+
+/* toasts com ícone e cor do tipo */
+.toast { --nc: var(--accent); align-items: center; background: color-mix(in srgb, var(--nc) 10%, var(--surface-2)); }
+.toast.ok { --nc: var(--ok); }
+.toast.err { --nc: var(--danger); }
+.toast-ic { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: var(--nc); background: color-mix(in srgb, var(--nc) 20%, transparent); }
+.toast-ic svg { width: 15px; height: 15px; }
