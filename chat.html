@@ -34,6 +34,17 @@
         </div>
       </div>
     </div>
+    <nav class="side-tabs" id="sideTabs" role="tablist" aria-label="Seções da barra lateral">
+      <button class="side-tab on" type="button" role="tab" aria-selected="true" data-side-tab="geral">
+        <span data-icon="hash"></span><span class="side-tab-label">Geral</span><span class="side-tab-badge" hidden></span>
+      </button>
+      <button class="side-tab" type="button" role="tab" aria-selected="false" data-side-tab="conversas">
+        <span data-icon="chat"></span><span class="side-tab-label">Conversas</span><span class="side-tab-badge" hidden></span>
+      </button>
+      <button class="side-tab" type="button" role="tab" aria-selected="false" data-side-tab="grupos">
+        <span data-icon="users"></span><span class="side-tab-label">Grupos</span><span class="side-tab-badge" hidden></span>
+      </button>
+    </nav>
     <div class="search">
       <span data-icon="search"></span>
       <input class="input" id="search" placeholder="Buscar usuários..." autocomplete="off" maxlength="20" />
@@ -75,6 +86,8 @@
         </div>
       </div>
       <div class="composer-box">
+        <input id="fileInput" type="file" hidden />
+        <button class="btn icon ghost attach-button" id="attachBtn" type="button" aria-label="Anexar arquivo" title="Anexar arquivo" data-icon="paperclip" hidden></button>
         <button class="btn icon ghost" id="emojiBtn" type="button" aria-label="Emojis" data-icon="smile"></button>
         <button class="btn icon ghost" id="pollBtn" type="button" aria-label="Criar enquete" title="Criar enquete" data-icon="poll"></button>
         <textarea id="input" rows="1" maxlength="2000" placeholder="Mensagem..." aria-label="Mensagem"></textarea>

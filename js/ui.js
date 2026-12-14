@@ -50,10 +50,17 @@ const ICONS = {
   pin: '<path d="M12 17v5M9 3h6l-1 7 3 3H7l3-3Z"/>',
   poll: '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
   flag: '<path d="M4 22V4M4 4h13l-2.5 4L17 12H4"/>',
+  atSign: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+  forward: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9a4 4 0 0 0-4 4v7"/>',
+  paperclip: '<path d="m21.4 11.1-8.5 8.5a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.5-8.5"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
   bellOff: '<path d="M8.7 3A6 6 0 0 1 18 8c0 2.6.4 4.5.9 5.8M17 17H3s3-2 3-9c0-.7.1-1.3.3-1.9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0M2 2l20 20"/>',
+  play: '<path d="m7 4 13 8-13 8Z"/>',
+  external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"/>',
+  folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.9 3.9A2 2 0 0 0 8.2 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
 };
 export function iconEl(name) {
   const t = document.createElement("template");
@@ -144,7 +151,8 @@ export function resizeImage(file, size = 128) {
 export function toast(text, type = "info", ms = 4200, onClick = null) {
   let box = document.querySelector(".toasts");
   if (!box) { box = h("div", { class: "toasts", role: "status", "aria-live": "polite" }); document.body.append(box); }
-  const t = h("div", { class: "toast " + type + (onClick ? " clickable" : "") }, h("span", { class: "toast-ic" }, iconEl(type === "ok" ? "check" : type === "err" ? "alert" : "info")), h("div", { class: "t" }, text));
+  const toastIcon = type === "ok" ? "check" : type === "err" ? "alert" : type === "mention" ? "atSign" : "info";
+  const t = h("div", { class: "toast " + type + (onClick ? " clickable" : "") }, h("span", { class: "toast-ic" }, iconEl(toastIcon)), h("div", { class: "t" }, text));
   if (onClick) t.addEventListener("click", () => { t.remove(); onClick(); });
   box.append(t);
   setTimeout(() => t.remove(), ms);
@@ -196,6 +204,53 @@ export function renderMarkdown(text) {
     } catch (e) { console.error(e); }
   }
   return esc(t).replace(/\n/g, "<br>");
+}
+
+/* ---------- Botão voltar (Android/navegador) fecha modais e o menu lateral ---------- */
+let backGuard = false, pendingPops = 0;
+export function installBackNavigation() {
+  const overlays = () => document.querySelectorAll(".overlay");
+  const drawer = () => { const app = document.getElementById("app"); return app && app.classList.contains("drawer") ? app : null; };
+  const needsGuard = () => overlays().length > 0 || !!drawer() || !!document.querySelector(".reaction-picker");
+  const closeOverlay = (ov) => {
+    ov.click(); // fecha pelo fundo, como o usuário faria
+    if (!document.body.contains(ov)) return;
+    const btn = ov.querySelector('.modal button[aria-label="Fechar"], .sheet button[aria-label="Fechar"]');
+    if (btn) btn.click();
+    else if (document.body.contains(ov)) ov.remove();
+  };
+  const sync = () => {
+    if (needsGuard()) {
+      if (!backGuard) { backGuard = true; try { history.pushState({ chatBackGuard: 1 }, ""); } catch (e) { /* ignora */ } }
+    } else if (backGuard) {
+      backGuard = false;
+      pendingPops += 1;
+      try { history.back(); } catch (e) { pendingPops = Math.max(0, pendingPops - 1); }
+    }
+  };
+  let scheduled = false;
+  const scheduleSync = () => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => { scheduled = false; sync(); });
+  };
+  const obs = new MutationObserver(scheduleSync);
+  obs.observe(document.body, { childList: true, subtree: true });
+  const app = document.getElementById("app");
+  if (app) new MutationObserver(scheduleSync).observe(app, { attributes: true, attributeFilter: ["class"] });
+  window.addEventListener("popstate", () => {
+    if (pendingPops > 0) { pendingPops -= 1; return; }
+    backGuard = false;
+    const d = drawer();
+    if (d) { d.classList.remove("drawer"); setTimeout(sync, 0); return; }
+    const picker = document.querySelector(".reaction-picker");
+    if (picker) { picker.remove(); setTimeout(sync, 0); return; }
+    const list = overlays();
+    const last = list[list.length - 1];
+    if (last) closeOverlay(last);
+    setTimeout(sync, 0);
+  });
+  sync();
 }
 
 /* ---------- PWA: registra o service worker (necessário para instalar o app) ---------- */

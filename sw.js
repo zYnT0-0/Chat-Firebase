@@ -1,6 +1,6 @@
 // Service worker do app: guarda o "esqueleto" do site para abrir rápido e instalar como app.
 // O chat em si (Firebase) sempre usa a rede.
-const CACHE = "chat-shell-v4";
+const CACHE = "chat-shell-v11-sidebar-tabs-files-mobile";
 const SHELL = ["/", "/index.html", "/chat.html", "/register.html", "/profile.html", "/admin.html", "/style.css",
   "/js/firebase.js", "/js/ui.js", "/js/chat.js", "/js/extras.js", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/badge-96.png"];
 

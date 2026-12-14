@@ -4,12 +4,13 @@ import {
 } from "./firebase.js";
 import {
   h, hue, hydrateIcons, iconEl, avatar, toast, confirmDialog, toggleTheme,
-  timeHM, dayKey, dayLabel, renderMarkdown, resizeImage, applyThemeColors
+  timeHM, dayKey, dayLabel, renderMarkdown, resizeImage, applyThemeColors, installBackNavigation
 } from "./ui.js";
 import { initExtras } from "./extras.js";
 
 const $ = (id) => document.getElementById(id);
 hydrateIcons();
+installBackNavigation();
 
 // convite por link: guarda o código (sobrevive ao login) e limpa a URL
 try {
@@ -42,6 +43,12 @@ const S = {
   groups: {},          // groupId -> metadados dos grupos dos quais participo
   userGroupIds: {},     // groupId -> true
   groupUnsubs: {},     // listeners de metadados de grupos
+  expandedGroups: {}, // grupos expandidos na barra lateral
+  sideTab: "geral",    // aba da lateral: geral | conversas | grupos
+  groupPeek: null,     // grupo aberto dentro da aba Grupos
+  collapsedCategories: {}, // categorias recolhidas na visão de grupo
+  uploadsCfg: { enabled: true, maxBytes: 5 * 1024 * 1024, allowExecutables: false },
+  channelSeedAttempted: {},
   appearance: { dark: { primary: "#5865f2", secondary: "#4752c4" }, light: { primary: "#5865f2", secondary: "#4752c4" } },
   room: { type: "global", id: "global", title: "Chat global" },
   limit: 60,
@@ -54,12 +61,15 @@ const S = {
   unsubMsgs: null,
   unsubTyping: null,
   groupLast: null,     // meu último envio no grupo aberto (modo lento)
+  reactions: {},       // messageId -> uid -> emoji
+  attachmentBusy: false,
   offset: 0,           // diferença entre relógio local e servidor
   unsubLast: null,
 };
 
 S.mode = "online"; S.idle = false; S.lastActive = Date.now();
 try { const m = localStorage.getItem("chat_mode_" + user.uid); if (["online", "away", "dnd", "invisible"].includes(m)) S.mode = m; } catch (e) { /* ignora */ }
+try { const st = localStorage.getItem("chat_side_tab_" + user.uid); if (["geral", "conversas", "grupos"].includes(st)) S.sideTab = st; } catch (e) { /* ignora */ }
 S.ignored = {};
 const isHidden = (u) => !!(S.blocks[u] || S.ignored[u]);
 const MODES = {
@@ -84,8 +94,38 @@ function presenceText(uid) {
   if (d === "dnd") return "Não perturbe";
   return uid === S.uid && S.connected ? "Invisível" : "Offline";
 }
-const msgBase = () => S.room.type === "global" ? "messages" : S.room.type === "group" ? `groupMessages/${S.room.id}` : `privateMessages/${S.room.id}/messages`;
-const typingBase = () => S.room.type === "global" ? "typing/global" : S.room.type === "group" ? `groupTyping/${S.room.id}` : `privateMessages/${S.room.id}/typing`;
+const channelIdOf = (room) => room && room.type === "group" ? (room.channelId || "general") : "";
+const msgBase = (room = S.room) => room.type === "global" ? "messages" : room.type === "group"
+  ? (channelIdOf(room) === "general" ? `groupMessages/${room.id}` : `groupChannelMessages/${room.id}/${channelIdOf(room)}`)
+  : `privateMessages/${room.id}/messages`;
+const typingBase = (room = S.room) => room.type === "global" ? "typing/global" : room.type === "group" ? `groupTyping/${room.id}` : `privateMessages/${room.id}/typing`;
+function groupChannels(group) {
+  const source = group && group.channels && typeof group.channels === "object" ? group.channels : null;
+  if (!source || !Object.keys(source).length) return [{ id: "general", name: "geral", categoryId: "basics", type: "text", position: 0, readOnly: false, legacy: true }];
+  return Object.entries(source).map(([id, value]) => ({ id, ...value })).sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0) || String(a.name || "").localeCompare(String(b.name || "")));
+}
+function groupCategories(group) {
+  const source = group && group.channelCategories && typeof group.channelCategories === "object" ? group.channelCategories : {};
+  return Object.entries(source).map(([id, value]) => ({ id, ...value })).sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0));
+}
+function groupChannel(groupId, channelId) {
+  const group = S.groups[groupId] || {};
+  return groupChannels(group).find((channel) => channel.id === (channelId || "general")) || groupChannels(group)[0];
+}
+function makeDefaultChannels(uid) {
+  const createdAt = Date.now();
+  return {
+    channelCategories: {
+      basics: { name: "INFORMAÇÕES", position: 0, createdBy: uid, createdAt },
+      study: { name: "ESTUDO E MÍDIA", position: 1, createdBy: uid, createdAt },
+    },
+    channels: {
+      general: { name: "geral", categoryId: "basics", type: "text", position: 0, readOnly: false, createdBy: uid, createdAt },
+      conversations: { name: "conversas", categoryId: "basics", type: "text", position: 1, readOnly: false, createdBy: uid, createdAt },
+      media: { name: "mídia", categoryId: "study", type: "media", position: 0, readOnly: false, createdBy: uid, createdAt },
+    },
+  };
+}
 const isGroupMember = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].members && S.groups[groupId].members[uid]);
 const isGroupAdmin = (groupId, uid = S.uid) => !!(S.groups[groupId] && S.groups[groupId].admins && S.groups[groupId].admins[uid]);
 const roomIdFor = (a, b) => [a, b].sort().join("_");
@@ -107,17 +147,76 @@ const LOG_TEXT = {
   invite: (l) => `criou um link de convite (${l.detail || ""})`,
   invite_off: () => "desativou o link de convite",
   delete_message: (l) => `apagou uma mensagem de ${l.targetName || "alguém"}: "${l.detail || ""}"`,
+  uploads: (l) => `alterou o envio de arquivos (${l.detail || ""})`,
 };
 const SLOW_OPTIONS = [[0, "Desligado"], [5, "5 segundos"], [10, "10 segundos"], [30, "30 segundos"], [60, "1 minuto"], [300, "5 minutos"], [900, "15 minutos"], [3600, "1 hora"]];
 const slowLabel = (sec) => (SLOW_OPTIONS.find(([v]) => v === sec) || [0, sec + "s"])[1].toLowerCase();
 
+/* =====================  Uploads: limites e segurança  ===================== */
+const UPLOAD_TIERS = [
+  { key: "small", label: "Pequeno", bytes: 2 * 1024 * 1024 },
+  { key: "medium", label: "Médio", bytes: 5 * 1024 * 1024 },
+  { key: "large", label: "Grande", bytes: 7 * 1024 * 1024 },
+];
+const uploadTierLabel = (bytes) => (UPLOAD_TIERS.find((t) => t.bytes === Number(bytes)) || UPLOAD_TIERS[1]).label;
+const MAX_UPLOAD_DATA = 9900000; // base64: margem segura para a string de 10 MB do Realtime Database
+const DANGEROUS_EXT = new Set(["exe", "msi", "bat", "cmd", "com", "scr", "pif", "ps1", "vbs", "vbe", "wsf", "wsh", "jar", "apk", "dmg", "app", "deb", "rpm", "sh", "bash", "lnk", "reg"]);
+const MIME_BY_EXT = {
+  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv", json: "application/json",
+  xml: "application/xml", html: "text/html", css: "text/css", js: "text/javascript",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4",
+  mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska",
+  zip: "application/zip", rar: "application/vnd.rar", "7z": "application/x-7z-compressed", gz: "application/gzip", tar: "application/x-tar",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  odt: "application/vnd.oasis.opendocument.text", ods: "application/vnd.oasis.opendocument.spreadsheet",
+  epub: "application/epub+zip", apk: "application/vnd.android.package-archive",
+};
+function extensionOf(name) {
+  return (String(name || "").split(".").pop() || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
+}
+function normalizeUploadMime(file, ext) {
+  const raw = String((file && file.type) || "").split(";")[0].trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(raw)) return raw;
+  return MIME_BY_EXT[ext] || "application/octet-stream";
+}
+function uploadPolicy(groupId) {
+  const cfg = S.uploadsCfg || {};
+  if (cfg.enabled === false) return { allowed: false, reason: "O envio de arquivos está desativado pelo administrador do app." };
+  if (S.restr.uploads) return { allowed: false, reason: "Um administrador bloqueou você de enviar arquivos." };
+  const group = S.groups[groupId] || {};
+  const g = (group.settings && group.settings.uploads) || {};
+  if (g.enabled === false) return { allowed: false, reason: "Os administradores deste grupo desativaram o envio de arquivos." };
+  if (g.adminOnly === true && !isGroupAdmin(groupId)) return { allowed: false, reason: "Somente administradores deste grupo podem enviar arquivos." };
+  const globalBytes = Number(cfg.maxBytes) || UPLOAD_TIERS[1].bytes;
+  const groupBytes = Number(g.maxBytes) || globalBytes;
+  return { allowed: true, maxBytes: Math.min(globalBytes, groupBytes), allowExecutables: cfg.allowExecutables === true };
+}
+function fileKindLabel(ext, mime) {
+  if (ext) return ext.toUpperCase().slice(0, 4);
+  if (/^image\//.test(mime)) return "IMG";
+  if (/^audio\//.test(mime)) return "AUD";
+  if (/^video\//.test(mime)) return "VID";
+  return "FILE";
+}
+
 /* =====================  Não lidas (estilo Discord)  ===================== */
 // Guarda só a última mensagem lida de cada conversa neste navegador (grátis, sem escrita no banco).
-const UN = {}; // chave da conversa -> { room, count, last, off }
-const roomKey = (r) => (r.type === "global" ? "global" : r.type === "group" ? "g:" + r.id : "d:" + r.id);
-const roomPath = (r) => (r.type === "global" ? "messages" : r.type === "group" ? `groupMessages/${r.id}` : `privateMessages/${r.id}/messages`);
+const UN = {}; // chave da conversa -> { room, count, last, mentionCount, lastMentioner, off }
+const roomKey = (r) => (r.type === "global" ? "global" : r.type === "group" ? `g:${r.id}:${channelIdOf(r)}` : "d:" + r.id);
+const roomPath = (r) => msgBase(r);
 const readStoreKey = (k) => `chat_read_${S.uid}_${k}`;
-function getRead(k) { try { return localStorage.getItem(readStoreKey(k)); } catch (e) { return null; } }
+function getRead(k) {
+  try {
+    const current = localStorage.getItem(readStoreKey(k));
+    if (current) return current;
+    // Migra silenciosamente a posição lida dos grupos antes da divisão por canais.
+    const match = /^g:(.+):general$/.exec(k);
+    return match ? localStorage.getItem(readStoreKey(`g:${match[1]}`)) : null;
+  } catch (e) { return null; }
+}
 function setRead(k, id) { try { localStorage.setItem(readStoreKey(k), id); } catch (e) { /* ignora */ } }
 const previewOf = (m) => `${m.username || "?"}: ${m.audioData ? "🎙️ Mensagem de voz" : m.poll ? "📊 " + String(m.text || "").slice(0, 60) : String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 80)}`;
 
@@ -140,42 +239,64 @@ function startUnread(u) {
       const fresh = arr.filter((m) => m.id > prevMax && m.userId !== S.uid && !isHidden(m.userId));
       if (fresh.length) notifyIncoming(k, u.room, fresh);
     }
-    const before = u.count + "|" + u.last;
-    if (roomKey(S.room) === k) { u.count = 0; u.last = null; }
-    else {
+    const before = [u.count, u.last, u.mentionCount, u.lastMentioner].join("|");
+    if (roomKey(S.room) === k) {
+      u.count = 0; u.last = null; u.mentionCount = 0; u.lastMentioner = null;
+    } else {
       const inc = arr.filter((m) => m.userId !== S.uid && !isHidden(m.userId));
+      const tagged = inc.filter((m) => mentionsMe(m.text));
       u.count = inc.length;
       u.last = inc.length ? previewOf(inc[inc.length - 1]) : null;
+      u.mentionCount = tagged.length;
+      u.lastMentioner = tagged.length ? (tagged[tagged.length - 1].username || S.names[tagged[tagged.length - 1].userId] || "Usuário") : null;
     }
-    if (before !== u.count + "|" + u.last) renderSide();
-  }, () => { u.count = 0; u.last = null; });
+    if (before !== [u.count, u.last, u.mentionCount, u.lastMentioner].join("|")) renderSide();
+  }, () => { u.count = 0; u.last = null; u.mentionCount = 0; u.lastMentioner = null; });
 }
-function restartUnread(k) { const u = UN[k]; if (u) { u.count = 0; u.last = null; startUnread(u); } }
+function restartUnread(k) { const u = UN[k]; if (u) { u.count = 0; u.last = null; u.mentionCount = 0; u.lastMentioner = null; startUnread(u); } }
 function syncUnread() {
   const want = new Map([["global", { type: "global", id: "global" }]]);
-  for (const id of Object.keys(S.groups)) want.set("g:" + id, { type: "group", id });
+  for (const [id, group] of Object.entries(S.groups)) {
+    for (const channel of groupChannels(group)) {
+      const room = { type: "group", id, channelId: channel.id, channelName: channel.name, channelType: channel.type, title: group.name, photo: group.photo };
+      want.set(roomKey(room), room);
+    }
+  }
   for (const uid of Object.keys(S.friends)) { const id = roomIdFor(S.uid, uid); want.set("d:" + id, { type: "dm", id }); }
-  for (const [k, r] of want) if (!UN[k]) { UN[k] = { room: r, count: 0, last: null, off: null }; startUnread(UN[k]); }
+  for (const [k, r] of want) if (!UN[k]) { UN[k] = { room: r, count: 0, last: null, mentionCount: 0, lastMentioner: null, off: null }; startUnread(UN[k]); }
   for (const k of Object.keys(UN)) if (!want.has(k)) { if (UN[k].off) UN[k].off(); delete UN[k]; }
 }
 function markRead() {
   if (document.visibilityState !== "visible" || !S.msgs || !S.msgs.length) return;
-  const k = roomKey(S.room);
-  setRead(k, S.msgs[S.msgs.length - 1].id);
+  const k = roomKey(S.room), latest = S.msgs[S.msgs.length - 1].id;
+  const changed = getRead(k) !== latest;
+  if (changed) setRead(k, latest);
   const u = UN[k];
-  if (u && (u.count || u.last)) { u.count = 0; u.last = null; renderSide(); }
+  if (u && (changed || u.count || u.last || u.mentionCount)) {
+    u.count = 0; u.last = null; u.mentionCount = 0; u.lastMentioner = null;
+    // Reancora a consulta no último item lido para não reaparecerem menções antigas.
+    startUnread(u);
+    renderSide();
+  }
 }
 function unreadView(key, fallback) {
   const u = UN[key];
-  if (u && u.count > 0) return { desc: u.last, badge: h("span", { class: "badge", "aria-label": u.count + " mensagens não lidas" }, u.count > 99 ? "99+" : String(u.count)) };
-  return { desc: fallback, badge: null };
+  if (u && u.count > 0) return { desc: u.last, badge: h("span", { class: "badge", "aria-label": u.count + " mensagens não lidas" }, u.count > 99 ? "99+" : String(u.count)), mention: u.mentionCount > 0 };
+  return { desc: fallback, badge: null, mention: !!(u && u.mentionCount > 0) };
+}
+function mentionIndicator(enabled) {
+  return enabled ? h("span", { class: "badge mention-badge", title: "Você foi mencionado", "aria-label": "Você foi mencionado" }, "@") : null;
 }
 
 /* =====================  Silenciar e notificações  ===================== */
 // Silenciar = a bolinha de não lidas continua, mas sem toast e sem aviso do sistema.
 // Fica salvo na conta (settings/UID/mutes), então vale em todos os seus aparelhos.
 const MUTE_OPTIONS = [["1 hora", 3600e3], ["8 horas", 8 * 3600e3], ["1 semana", 7 * 86400e3], ["Até eu reativar", true]];
-const isMutedKey = (k) => { const v = S.mutes[k]; return v === true || (typeof v === "number" && v > Date.now()); };
+const isMutedKey = (k) => {
+  let v = S.mutes[k];
+  if (v === undefined && /^g:.+:general$/.test(k)) v = S.mutes[k.replace(/:general$/, "")];
+  return v === true || (typeof v === "number" && v > Date.now());
+};
 const muteIcon = (k) => (isMutedKey(k) ? h("span", { class: "mute-ind", title: "Silenciada" }, iconEl("bellOff")) : null);
 async function setMute(k, value) {
   const r = ref(db, `settings/${S.uid}/mutes/${k}`);
@@ -184,7 +305,13 @@ async function setMute(k, value) {
 }
 function roomFromKey(k) {
   if (k === "global") return { type: "global", id: "global", title: "Chat global" };
-  if (k.startsWith("g:")) { const g = S.groups[k.slice(2)]; return g ? { type: "group", id: g.id, title: g.name, photo: g.photo } : null; }
+  if (k.startsWith("g:")) {
+    const [, gid, cid = "general"] = k.split(":");
+    const g = S.groups[gid];
+    if (!g) return null;
+    const channel = groupChannel(gid, cid);
+    return { type: "group", id: gid, channelId: channel.id, channelName: channel.name, channelType: channel.type, title: g.name, photo: g.photo };
+  }
   if (k.startsWith("d:")) {
     const id = k.slice(2), uid = id.split("_").find((x) => x !== S.uid);
     return uid ? { type: "dm", id, uid, title: S.names[uid] || "Conversa" } : null;
@@ -193,7 +320,11 @@ function roomFromKey(k) {
 }
 function roomTitleFor(room) {
   if (room.type === "global") return "Chat global";
-  if (room.type === "group") return (S.groups[room.id] && S.groups[room.id].name) || "Grupo";
+  if (room.type === "group") {
+    const group = S.groups[room.id] || {};
+    const channel = groupChannel(room.id, channelIdOf(room));
+    return `${group.name || "Grupo"} · #${channel.name || "geral"}`;
+  }
   const uid = String(room.id).split("_").find((x) => x !== S.uid);
   return S.names[uid] || "Conversa";
 }
@@ -222,19 +353,30 @@ async function systemNotify(title, body, key, icon) {
 function notifyIncoming(k, room, fresh) {
   if (isMutedKey(k) || S.mode === "dnd") return;
   if (document.visibilityState === "visible" && roomKey(S.room) === k) return;   // já está vendo
-  const last = fresh[fresh.length - 1];
+  const tagged = [...fresh].reverse().find((m) => m.userId !== S.uid && mentionsMe(m.text));
+  const last = tagged || fresh[fresh.length - 1];
   const title = roomTitleFor(room);
   const what = last.audioData ? "🎙️ Mensagem de voz" : String(last.text || "").replace(/\s+/g, " ").trim().slice(0, 100);
   const who = room.type === "dm" ? "" : (last.username || "?") + ": ";
+  const photo = room.type === "dm" ? (P[last.userId] || {}).photo : (room.type === "group" ? (S.groups[room.id] || {}).photo : null);
+  if (tagged) {
+    const body = `${title} · ${last.username || "Alguém"} mencionou você: ${what}`;
+    if (document.visibilityState === "visible") toast(`Você foi mencionado em ${title} por ${last.username || "alguém"}.`, "mention", 6500, () => openByKey(k));
+    else systemNotify("Você foi mencionado", body, k, photo);
+    return;
+  }
   const body = fresh.length > 1 ? `${fresh.length} novas mensagens · ${who}${what}` : who + what;
   if (document.visibilityState === "visible") toast(`${title} — ${body}`, "info", 5000, () => openByKey(k));
-  else systemNotify(title, body, k, room.type === "dm" ? (P[last.userId] || {}).photo : (room.type === "group" ? (S.groups[room.id] || {}).photo : null));
+  else systemNotify(title, body, k, photo);
 }
 
 function openMuteDialog() {
-  const room = S.room, k = roomKey(room), title = roomTitleFor(room), v = S.mutes[k];
+  const room = S.room, k = roomKey(room), title = roomTitleFor(room);
+  // Compatibilidade com o silenciamento antigo do grupo inteiro, migrado para o canal geral.
+  const legacyGroupMute = room.type === "group" && channelIdOf(room) === "general" ? S.mutes[`g:${room.id}`] : undefined;
+  const v = S.mutes[k] !== undefined ? S.mutes[k] : legacyGroupMute;
   const muted = isMutedKey(k);
-  const until = v === true ? "até você reativar" : "até " + new Date(v).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  const until = v === true || typeof v !== "number" ? "até você reativar" : "até " + new Date(v).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
   const onKey = (e) => { if (e.key === "Escape") close(); };
   const close = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
   const pick = async (value) => {
@@ -372,11 +514,14 @@ function renderHeader() {
     const g = S.groups[r.id] || r.group || {};
     const members = Object.keys(g.members || {}).length;
     const name = g.name || r.title || "Grupo";
-    $("roomTitle").textContent = name;
+    const channel = groupChannel(r.id, channelIdOf(r));
+    r.channelId = channel.id; r.channelName = channel.name; r.channelType = channel.type;
+    $("roomTitle").textContent = `${name} · #${channel.name || "geral"}`;
     const slow = Number(g.settings && g.settings.slowMode) || 0;
-    $("roomSub").textContent = `Grupo · ${members} ${members === 1 ? "membro" : "membros"}` + (slow ? ` · Modo lento: ${slowLabel(slow)}` : "");
+    const kind = channel.type === "media" ? "Arquivos, links e materiais" : channel.readOnly ? "Somente leitura" : "Canal de texto";
+    $("roomSub").textContent = `${kind} · ${members} ${members === 1 ? "membro" : "membros"}` + (slow ? ` · Modo lento: ${slowLabel(slow)}` : "");
     $("roomAvatar").replaceChildren(avatar(name, { photo: g.photo || r.photo }));
-    document.title = name + " — Chat";
+    document.title = `${name} · #${channel.name} — Chat`;
   } else {
     $("roomTitle").textContent = r.title;
     const st = (P[r.uid] || {}).status;
@@ -432,72 +577,174 @@ function searchUserResults(queryText) {
     .sort((a, b) => a.score - b.score || Number(isOnline(b.uid)) - Number(isOnline(a.uid)) || a.name.localeCompare(b.name))
     .slice(0, 15);
 }
-function renderSide() {
-  syncUnread();
-  const queryText = $("search").value.trim();
-  const out = [];
-
-  if (queryText.length) {
-    const found = searchUserResults(queryText);
-    out.push(secTitle("Usuários", found.length));
-    if (!found.length) out.push(h("div", { class: "empty" }, "Nenhum usuário encontrado. Tente outra grafia."));
-    else if (found.some((x) => x.score >= 12)) out.push(h("div", { class: "search-hint" }, "Incluímos sugestões com grafia parecida."));
-    for (const { name, uid, score } of found) {
-      let action;
-      if (S.friends[uid]) action = h("button", { class: "btn sm", onclick: () => { $("search").value = ""; renderSide(); openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: name }); } }, "Conversar");
-      else if (S.sent.has(uid)) action = h("span", { class: "pill ok" }, "Enviado");
-      else action = h("button", { class: "btn sm primary", onclick: () => sendRequest(uid) }, "Adicionar");
-      const a = av(uid, name, { size: "sm", online: dotOf(uid) });
-      a.style.cursor = "pointer"; a.onclick = () => openProfile(uid);
-      const meta = h("div", { class: "meta", style: "cursor:pointer", onclick: () => openProfile(uid) }, name);
-      if (score >= 12) meta.append(h("div", { class: "desc" }, "Sugestão aproximada"));
-      out.push(h("div", { class: "search-row" }, a, meta, action));
-    }
-  } else {
-    out.push(secTitle("Canais"));
-    const gv = unreadView("global", "Todos os usuários");
-    out.push(h("button", { class: "item" + (S.room.type === "global" ? " active" : "") + (gv.badge ? " unread" : ""), onclick: () => openRoom({ type: "global", id: "global", title: "Chat global" }) },
-      h("div", { class: "avatar", style: "background:var(--own)" }, iconEl("hash")),
-      h("div", { class: "meta" }, h("div", { class: "title" }, "Chat global", muteIcon("global")), h("div", { class: "desc" }, gv.desc)), gv.badge));
-
-    out.push(h("div", { class: "side-section-head" }, secTitle("Grupos", Object.keys(S.groups).length),
-      h("button", { class: "btn icon sm ghost", type: "button", title: "Criar grupo", "aria-label": "Criar grupo", onclick: createGroupDialog }, iconEl("plus"))));
-    const groups = Object.values(S.groups).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-    if (!groups.length) out.push(h("div", { class: "empty" }, "Seus grupos aparecerão aqui."));
-    for (const group of groups) {
-      const active = S.room.type === "group" && S.room.id === group.id;
-      const uv = unreadView("g:" + group.id, `${Object.keys(group.members || {}).length} membros`);
-      out.push(h("button", { class: "item" + (active ? " active" : "") + (uv.badge ? " unread" : ""), onclick: () => openRoom({ type: "group", id: group.id, title: group.name, photo: group.photo }) },
-        avatar(group.name || "G", { photo: group.photo }),
-        h("div", { class: "meta" }, h("div", { class: "title" }, group.name || "Grupo", muteIcon("g:" + group.id)), h("div", { class: "desc" }, uv.desc)), uv.badge));
-    }
-
-    const reqs = Object.keys(S.requests);
-    if (reqs.length) {
-      out.push(secTitle("Solicitações", reqs.length));
-      for (const uid of reqs) {
-        const n = S.names[uid] || "usuário";
-        out.push(h("div", { class: "req" },
-          av(uid, n, { size: "sm" }),
-          h("div", { class: "meta" }, n),
-          h("div", { class: "btns" },
-            h("button", { class: "btn sm ok icon", "aria-label": "Aceitar", onclick: () => acceptRequest(uid) }, iconEl("check")),
-            h("button", { class: "btn sm danger icon", "aria-label": "Recusar", onclick: () => declineRequest(uid) }, iconEl("x")))));
-      }
-    }
-
-    const fr = Object.keys(S.friends).sort((a, b) => (isOnline(b) - isOnline(a)) || (S.names[a] || "").localeCompare(S.names[b] || ""));
-    out.push(secTitle("Amigos", fr.length));
-    if (!fr.length) out.push(h("div", { class: "empty" }, "Busque um usuário acima para adicionar amigos."));
-    for (const uid of fr) {
+function unreadTabTotals() {
+  const totals = { geral: 0, conversas: 0, grupos: 0, mentions: { geral: 0, conversas: 0, grupos: 0 } };
+  for (const [key, u] of Object.entries(UN)) {
+    if (!u || !u.count) continue;
+    const bucket = key === "global" ? "geral" : key.startsWith("d:") ? "conversas" : key.startsWith("g:") ? "grupos" : null;
+    if (!bucket) continue;
+    totals[bucket] += u.count;
+    if (u.mentionCount) totals.mentions[bucket] += u.mentionCount;
+  }
+  return totals;
+}
+function updateSideTabs() {
+  const totals = unreadTabTotals();
+  document.querySelectorAll("#sideTabs [data-side-tab]").forEach((btn) => {
+    const tab = btn.dataset.sideTab;
+    const on = S.sideTab === tab;
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-selected", String(on));
+    const badge = btn.querySelector(".side-tab-badge");
+    if (!badge) return;
+    const n = totals[tab] || 0;
+    badge.hidden = !n;
+    badge.textContent = n > 99 ? "99+" : String(n);
+    badge.classList.toggle("mention", !!(totals.mentions && totals.mentions[tab]));
+  });
+}
+function setSideTab(tab) {
+  if (!["geral", "conversas", "grupos"].includes(tab)) tab = "geral";
+  S.sideTab = tab;
+  if (tab === "grupos" && S.room.type === "group" && S.groups[S.room.id]) S.groupPeek = S.room.id;
+  try { localStorage.setItem("chat_side_tab_" + S.uid, tab); } catch (e) { /* ignora */ }
+  renderSide();
+}
+function groupUnreadSummary(groupId) {
+  let count = 0, mention = false;
+  for (const [key, u] of Object.entries(UN)) {
+    if (!key.startsWith(`g:${groupId}:`) || !u || !u.count) continue;
+    count += u.count;
+    if (u.mentionCount) mention = true;
+  }
+  return { count, mention };
+}
+function badgeFor(count, label) {
+  return count ? h("span", { class: "badge", "aria-label": `${count} ${label || "mensagens não lidas"}` }, count > 99 ? "99+" : String(count)) : null;
+}
+function renderSideSearch(queryText, out) {
+  const found = searchUserResults(queryText);
+  out.push(secTitle("Usuários", found.length));
+  if (!found.length) out.push(h("div", { class: "empty" }, "Nenhum usuário encontrado. Tente outra grafia."));
+  else if (found.some((x) => x.score >= 12)) out.push(h("div", { class: "search-hint" }, "Incluímos sugestões com grafia parecida."));
+  for (const { name, uid, score } of found) {
+    let action;
+    if (S.friends[uid]) action = h("button", { class: "btn sm", onclick: () => { $("search").value = ""; renderSide(); openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: name }); } }, "Conversar");
+    else if (S.sent.has(uid)) action = h("span", { class: "pill ok" }, "Enviado");
+    else action = h("button", { class: "btn sm primary", onclick: () => sendRequest(uid) }, "Adicionar");
+    const a = av(uid, name, { size: "sm", online: dotOf(uid) });
+    a.style.cursor = "pointer"; a.onclick = () => openProfile(uid);
+    const meta = h("div", { class: "meta", style: "cursor:pointer", onclick: () => openProfile(uid) }, name);
+    if (score >= 12) meta.append(h("div", { class: "desc" }, "Sugestão aproximada"));
+    out.push(h("div", { class: "search-row" }, a, meta, action));
+  }
+}
+function renderSideGeral(out) {
+  out.push(secTitle("Chat geral"));
+  const gv = unreadView("global", "Todos os usuários");
+  out.push(h("button", { class: "item side-global" + (S.room.type === "global" ? " active" : "") + (gv.badge ? " unread" : "") + (gv.mention ? " mention-unread" : ""), onclick: () => openRoom({ type: "global", id: "global", title: "Chat global" }) },
+    h("div", { class: "avatar", style: "background:var(--own)" }, iconEl("hash")),
+    h("div", { class: "meta" }, h("div", { class: "title" }, "Chat global", muteIcon("global")), h("div", { class: "desc" }, gv.desc)), gv.badge));
+  out.push(h("div", { class: "side-note" }, "Um espaço aberto para todos os usuários do app."));
+}
+function renderSideConversas(out) {
+  const reqs = Object.keys(S.requests);
+  if (reqs.length) {
+    out.push(secTitle("Solicitações", reqs.length));
+    for (const uid of reqs) {
       const n = S.names[uid] || "usuário";
-      const active = S.room.type === "dm" && S.room.uid === uid;
-      const dv = unreadView("d:" + roomIdFor(S.uid, uid), (P[uid] || {}).status || presenceText(uid));
-      out.push(h("button", { class: "item" + (active ? " active" : "") + (dv.badge ? " unread" : ""), onclick: () => openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: n }) },
-        av(uid, n, { online: dotOf(uid) }),
-        h("div", { class: "meta" }, h("div", { class: "title" }, n, muteIcon("d:" + roomIdFor(S.uid, uid))), h("div", { class: "desc" }, dv.desc)), dv.badge));
+      out.push(h("div", { class: "req" },
+        av(uid, n, { size: "sm" }),
+        h("div", { class: "meta" }, n),
+        h("div", { class: "btns" },
+          h("button", { class: "btn sm ok icon", "aria-label": "Aceitar", onclick: () => acceptRequest(uid) }, iconEl("check")),
+          h("button", { class: "btn sm danger icon", "aria-label": "Recusar", onclick: () => declineRequest(uid) }, iconEl("x")))));
     }
   }
+  const fr = Object.keys(S.friends).sort((a, b) => (isOnline(b) - isOnline(a)) || (S.names[a] || "").localeCompare(S.names[b] || ""));
+  out.push(secTitle("Conversas", fr.length));
+  if (!fr.length) out.push(h("div", { class: "empty" }, "Busque um usuário acima para adicionar amigos."));
+  for (const uid of fr) {
+    const n = S.names[uid] || "usuário";
+    const active = S.room.type === "dm" && S.room.uid === uid;
+    const dv = unreadView("d:" + roomIdFor(S.uid, uid), (P[uid] || {}).status || presenceText(uid));
+    out.push(h("button", { class: "item" + (active ? " active" : "") + (dv.badge ? " unread" : "") + (dv.mention ? " mention-unread" : ""), onclick: () => openRoom({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: n }) },
+      av(uid, n, { online: dotOf(uid) }),
+      h("div", { class: "meta" }, h("div", { class: "title" }, n, muteIcon("d:" + roomIdFor(S.uid, uid))), h("div", { class: "desc" }, dv.desc)), dv.badge));
+  }
+}
+function renderSideGroupsList(out) {
+  out.push(h("div", { class: "side-section-head" }, secTitle("Grupos", Object.keys(S.groups).length),
+    h("button", { class: "btn icon sm ghost", type: "button", title: "Criar grupo", "aria-label": "Criar grupo", onclick: createGroupDialog }, iconEl("plus"))));
+  const groups = Object.values(S.groups).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  if (!groups.length) out.push(h("div", { class: "empty" }, "Seus grupos aparecerão aqui. Crie um para começar."));
+  for (const group of groups) {
+    const active = S.room.type === "group" && S.room.id === group.id;
+    const members = Object.keys(group.members || {}).length;
+    const channels = groupChannels(group).length;
+    const sum = groupUnreadSummary(group.id);
+    const general = groupChannel(group.id, "general");
+    out.push(h("button", { class: "group-card" + (active ? " active" : "") + (sum.count ? " unread" : ""), type: "button", onclick: () => { S.groupPeek = group.id; openRoom({ type: "group", id: group.id, channelId: "general", channelName: general.name, channelType: general.type, title: group.name, photo: group.photo }); } },
+      avatar(group.name || "G", { photo: group.photo, size: "sm" }),
+      h("div", { class: "meta" },
+        h("div", { class: "title" }, group.name || "Grupo", muteIcon(`g:${group.id}:general`)),
+        h("div", { class: "desc" }, `${members} ${members === 1 ? "membro" : "membros"} · ${channels} ${channels === 1 ? "canal" : "canais"}`)),
+      mentionIndicator(sum.mention), badgeFor(sum.count, "mensagens não lidas no grupo")));
+  }
+}
+function renderSideGroupDetail(out, group) {
+  const members = Object.keys(group.members || {}).length;
+  const channels = groupChannels(group);
+  const categories = groupCategories(group);
+  const admin = isGroupAdmin(group.id);
+  const activeGroup = S.room.type === "group" && S.room.id === group.id;
+  out.push(h("button", { class: "group-back", type: "button", onclick: () => { S.groupPeek = null; renderSide(); } },
+    iconEl("back"), h("span", null, "Todos os grupos")));
+  out.push(h("div", { class: "group-space" },
+    h("div", { class: "group-space-main" },
+      avatar(group.name || "G", { photo: group.photo, size: "sm" }),
+      h("div", { class: "meta" },
+        h("div", { class: "title" }, group.name || "Grupo", muteIcon(`g:${group.id}:general`)),
+        h("div", { class: "desc" }, `${members} ${members === 1 ? "membro" : "membros"} · ${channels.length} ${channels.length === 1 ? "canal" : "canais"}`))),
+    h("div", { class: "group-space-actions" },
+      h("button", { class: "btn sm", type: "button", onclick: () => openGroupInfo(group.id) }, "Sobre"),
+      admin ? h("button", { class: "btn icon sm ghost", type: "button", title: "Configurações do grupo", "aria-label": "Configurações do grupo", onclick: () => openGroupSettings(group.id) }, iconEl("settings")) : null)));
+  out.push(h("div", { class: "side-section-head group-channels-head" },
+    secTitle("Canais do grupo", channels.length),
+    admin ? h("button", { class: "btn sm", type: "button", onclick: () => openChannelManager(group.id) }, iconEl("hash"), " Gerenciar") : null));
+  const categoryIds = [...new Set(channels.map((c) => c.categoryId || "uncategorized"))];
+  const ordered = categories.length ? categories.map((c) => c.id).filter((id) => categoryIds.includes(id)) : categoryIds;
+  if (!channels.length) out.push(h("div", { class: "empty" }, "Nenhum canal criado ainda."));
+  for (const categoryId of [...ordered, ...categoryIds.filter((id) => !ordered.includes(id))]) {
+    const category = categories.find((c) => c.id === categoryId);
+    const categoryName = category ? category.name : "CANAIS";
+    const inCategory = channels.filter((c) => (c.categoryId || "uncategorized") === categoryId);
+    const collapseKey = `${group.id}:${categoryId}`;
+    const collapsed = !!S.collapsedCategories[collapseKey];
+    out.push(h("button", { class: "channel-category-btn" + (collapsed ? " collapsed" : ""), type: "button", "aria-expanded": String(!collapsed), onclick: () => { S.collapsedCategories[collapseKey] = !collapsed; renderSide(); } },
+      iconEl("down"), h("span", null, categoryName || "CANAIS")));
+    if (collapsed) continue;
+    for (const channel of inCategory) {
+      const key = `g:${group.id}:${channel.id}`;
+      const cv = unreadView(key, channel.type === "media" ? "Arquivos e links" : "Canal de texto");
+      const isActive = activeGroup && channelIdOf(S.room) === channel.id;
+      out.push(h("button", { class: "channel-item" + (isActive ? " active" : "") + (cv.badge ? " unread" : "") + (cv.mention ? " mention-unread" : ""), type: "button", onclick: () => openRoom({ type: "group", id: group.id, channelId: channel.id, channelName: channel.name, channelType: channel.type, title: group.name, photo: group.photo }) },
+        h("span", { class: "channel-hash" }, channel.type === "media" ? iconEl("folder") : "#"),
+        h("span", { class: "channel-name" }, channel.name), muteIcon(key), mentionIndicator(cv.mention), cv.badge));
+    }
+  }
+}
+function renderSide() {
+  syncUnread();
+  updateSideTabs();
+  const queryText = $("search").value.trim();
+  const out = [];
+  if (queryText.length) renderSideSearch(queryText, out);
+  else if (S.sideTab === "conversas") renderSideConversas(out);
+  else if (S.sideTab === "grupos") {
+    const group = S.groupPeek && S.groups[S.groupPeek];
+    if (group) renderSideGroupDetail(out, group); else renderSideGroupsList(out);
+  } else renderSideGeral(out);
   $("sideScroll").replaceChildren(...out);
   drawProfile();
   tryPendingOpen();
@@ -558,7 +805,7 @@ function createGroupDialog() {
     if (name.length < 2 || name.length > 32) { message.textContent = "O nome precisa ter entre 2 e 32 caracteres."; nameInput.focus(); return; }
     save.disabled = true; message.textContent = "Criando grupo...";
     const groupId = push(ref(db, "groups")).key;
-    const group = { name, createdBy: S.uid, createdAt: serverTimestamp(), members: { [S.uid]: true }, admins: { [S.uid]: true } };
+    const group = { name, createdBy: S.uid, createdAt: serverTimestamp(), members: { [S.uid]: true }, admins: { [S.uid]: true }, ...makeDefaultChannels(S.uid) };
     if (photo) group.photo = photo;
     try {
       await set(ref(db, `groups/${groupId}`), group);
@@ -576,6 +823,145 @@ function createGroupDialog() {
   });
   document.body.append(overlay);
   nameInput.focus();
+}
+
+async function ensureGroupChannelDefaults(groupId) {
+  const group = S.groups[groupId];
+  if (!group || !isGroupAdmin(groupId)) throw new Error("Somente administradores podem preparar os canais.");
+  const defaults = makeDefaultChannels(S.uid);
+  const categories = { ...(group.channelCategories || {}) };
+  const channels = { ...(group.channels || {}) };
+  const updates = {};
+  for (const [id, value] of Object.entries(defaults.channelCategories)) {
+    if (!categories[id]) { categories[id] = value; updates[`groups/${groupId}/channelCategories/${id}`] = value; }
+  }
+  for (const [id, value] of Object.entries(defaults.channels)) {
+    if (!channels[id]) { channels[id] = value; updates[`groups/${groupId}/channels/${id}`] = value; }
+  }
+  if (Object.keys(updates).length) {
+    await update(ref(db), updates);
+    S.groups[groupId] = { ...group, channelCategories: categories, channels };
+    renderSide();
+  }
+  return S.groups[groupId];
+}
+
+const channelKeyFromName = (name) => String(name || "canal").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 22) || "canal";
+
+function openChannelManager(groupId) {
+  const initialGroup = S.groups[groupId];
+  if (!initialGroup || !isGroupAdmin(groupId)) return toast("Somente administradores podem gerenciar canais.", "err");
+  const status = h("div", { class: "form-msg", role: "status" });
+  const categoryList = h("div", { class: "channel-manager-list" });
+  const channelList = h("div", { class: "channel-manager-list" });
+  const close = () => ov.remove();
+  const ov = h("div", { class: "overlay channel-manager-dlg", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal channel-manager-modal", role: "dialog", "aria-modal": "true" },
+      h("div", { class: "channel-manager-head" }, h("div", null, h("h3", null, "Canais do grupo"), h("p", null, "Organize os espaços de conversa e estudo.")),
+        h("button", { class: "btn icon sm ghost", type: "button", "aria-label": "Fechar", onclick: close }, iconEl("x"))),
+      h("section", { class: "channel-manager-section" },
+        h("div", { class: "channel-manager-section-head" }, h("b", null, "Categorias"), h("button", { class: "btn sm", type: "button", onclick: () => editChannelCategory(groupId, null, draw) }, iconEl("plus"), " Categoria")),
+        categoryList),
+      h("section", { class: "channel-manager-section" },
+        h("div", { class: "channel-manager-section-head" }, h("b", null, "Canais"), h("button", { class: "btn sm primary", type: "button", onclick: () => editGroupChannel(groupId, null, draw) }, iconEl("plus"), " Canal")),
+        channelList),
+      status,
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Concluir"))));
+
+  function draw() {
+    const group = S.groups[groupId] || {};
+    const categories = groupCategories(group);
+    const channels = groupChannels(group);
+    categoryList.replaceChildren(...(categories.length ? categories.map((category) => h("div", { class: "channel-manager-row" },
+      h("span", { class: "channel-category-chip" }, category.name || "Categoria"),
+      h("button", { class: "btn icon sm ghost", type: "button", title: "Renomear categoria", "aria-label": "Renomear categoria", onclick: () => editChannelCategory(groupId, category, draw) }, iconEl("edit")))) : [h("div", { class: "empty" }, "Nenhuma categoria criada.")]));
+    channelList.replaceChildren(...(channels.length ? channels.map((channel) => {
+      const category = categories.find((item) => item.id === channel.categoryId);
+      return h("div", { class: "channel-manager-row" },
+        h("span", { class: "channel-kind" }, channel.type === "media" ? "▧" : "#"),
+        h("div", { class: "channel-manager-meta" }, h("b", null, channel.name), h("small", null, `${category ? category.name : "Sem categoria"}${channel.readOnly ? " · Somente admins" : ""}`)),
+        h("button", { class: "btn icon sm ghost", type: "button", title: "Editar canal", "aria-label": "Editar canal " + channel.name, onclick: () => editGroupChannel(groupId, channel, draw) }, iconEl("edit")));
+    }) : [h("div", { class: "empty" }, "Nenhum canal criado.")]));
+  }
+
+  document.body.append(ov);
+  status.textContent = "";
+  ensureGroupChannelDefaults(groupId).then(draw).catch((error) => {
+    console.error("Falha ao preparar canais:", error);
+    status.textContent = "Não foi possível preparar os canais. Confira as regras atualizadas do Realtime Database.";
+    draw();
+  });
+}
+
+function editChannelCategory(groupId, category, onSaved) {
+  const group = S.groups[groupId] || {};
+  const input = h("input", { class: "input", maxlength: "28", value: category ? category.name : "", placeholder: "Ex.: INFORMAÇÕES", autocomplete: "off" });
+  const message = h("div", { class: "form-msg", role: "alert" });
+  const close = () => ov.remove();
+  const save = h("button", { class: "btn primary", type: "button" }, category ? "Salvar" : "Criar categoria");
+  const ov = h("div", { class: "overlay channel-editor-dlg", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true" }, h("h3", null, category ? "Renomear categoria" : "Nova categoria"),
+      h("div", { class: "field" }, h("label", null, "Nome"), input), message,
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancelar"), save)));
+  save.addEventListener("click", async () => {
+    const name = input.value.trim();
+    if (name.length < 2 || name.length > 28) { message.textContent = "Use entre 2 e 28 caracteres."; return; }
+    save.disabled = true; message.textContent = "Salvando...";
+    try {
+      if (category) await update(ref(db, `groups/${groupId}/channelCategories/${category.id}`), { name });
+      else {
+        const categories = groupCategories(group);
+        const id = channelKeyFromName(name) + "-" + Math.random().toString(36).slice(2, 6);
+        await set(ref(db, `groups/${groupId}/channelCategories/${id}`), { name, position: categories.length, createdBy: S.uid, createdAt: Date.now() });
+      }
+      close();
+      const latest = (await get(ref(db, `groups/${groupId}`))).val(); if (latest) S.groups[groupId] = { id: groupId, ...latest };
+      onSaved();
+    } catch (e) { console.error(e); message.textContent = errText(e); save.disabled = false; }
+  });
+  document.body.append(ov); input.focus();
+}
+
+function editGroupChannel(groupId, channel, onSaved) {
+  const group = S.groups[groupId] || {};
+  const categories = groupCategories(group);
+  const nameInput = h("input", { class: "input", maxlength: "24", value: channel ? channel.name : "", placeholder: "Ex.: livros-e-pdfs", autocomplete: "off" });
+  const categorySelect = h("select", { class: "input" }, ...categories.map((category) => h("option", { value: category.id }, category.name)));
+  if (channel) categorySelect.value = channel.categoryId || categories[0]?.id || "";
+  const typeSelect = h("select", { class: "input" }, h("option", { value: "text" }, "Texto"), h("option", { value: "media" }, "Mídia e arquivos"));
+  typeSelect.value = channel ? (channel.type || "text") : "text";
+  const readOnly = h("input", { type: "checkbox" }); readOnly.checked = !!(channel && channel.readOnly);
+  const message = h("div", { class: "form-msg", role: "alert" });
+  const close = () => ov.remove();
+  const save = h("button", { class: "btn primary", type: "button" }, channel ? "Salvar alterações" : "Criar canal");
+  const ov = h("div", { class: "overlay channel-editor-dlg", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true" }, h("h3", null, channel ? "Editar canal" : "Novo canal"),
+      h("div", { class: "field" }, h("label", null, "Nome do canal"), nameInput),
+      h("div", { class: "field" }, h("label", null, "Categoria"), categorySelect),
+      h("div", { class: "field" }, h("label", null, "Tipo"), typeSelect, h("span", { class: "hint" }, "Canais de mídia aceitam links, Markdown e PDF de até 1 MB por arquivo. Para documentos maiores, use um link externo.")),
+      h("label", { class: "channel-readonly-option" }, readOnly, "Somente administradores podem enviar mensagens"),
+      message, h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancelar"), save)));
+  save.addEventListener("click", async () => {
+    const name = nameInput.value.trim();
+    if (name.length < 2 || name.length > 24) { message.textContent = "Use entre 2 e 24 caracteres."; return; }
+    if (!categorySelect.value || !categories.some((item) => item.id === categorySelect.value)) { message.textContent = "Crie uma categoria primeiro."; return; }
+    save.disabled = true; message.textContent = "Salvando...";
+    try {
+      if (channel) {
+        await update(ref(db, `groups/${groupId}/channels/${channel.id}`), { name, categoryId: categorySelect.value, type: typeSelect.value, readOnly: readOnly.checked });
+      } else {
+        const all = groupChannels(group);
+        let id = channelKeyFromName(name);
+        if (group.channels && group.channels[id]) id += "-" + Math.random().toString(36).slice(2, 6);
+        await set(ref(db, `groups/${groupId}/channels/${id}`), { name, categoryId: categorySelect.value, type: typeSelect.value, position: all.length, readOnly: readOnly.checked, createdBy: S.uid, createdAt: Date.now() });
+      }
+      close();
+      const latest = (await get(ref(db, `groups/${groupId}`))).val(); if (latest) S.groups[groupId] = { id: groupId, ...latest };
+      renderSide(); onSaved();
+    } catch (e) { console.error(e); message.textContent = errText(e); save.disabled = false; }
+  });
+  document.body.append(ov); nameInput.focus();
 }
 
 async function openGroupLog(groupId) {
@@ -617,23 +1003,84 @@ function openGroupSettings(groupId) {
   slowSelect.value = String(Number(group.settings && group.settings.slowMode) || 0);
   const message = h("div", { class: "form-msg", role: "alert" });
   const inviteBox = h("div", { class: "invite-box" });
+  const channelSummary = h("div", { class: "group-channel-summary" });
+  const cfgMax = Number(S.uploadsCfg && S.uploadsCfg.maxBytes) || UPLOAD_TIERS[1].bytes;
+  const up = (group.settings && group.settings.uploads) || {};
+  let upMaxBytes = Math.min(Number(up.maxBytes) || cfgMax, cfgMax);
+  const upEnabled = h("input", { type: "checkbox" }); upEnabled.checked = up.enabled !== false;
+  const upAdminOnly = h("input", { type: "checkbox" }); upAdminOnly.checked = up.adminOnly === true;
+  const upMax = h("select", { class: "input" }, ...UPLOAD_TIERS.map((t) => h("option", {
+    value: String(t.bytes),
+    disabled: t.bytes > cfgMax ? true : null,
+  }, `${t.label} (${formatBytes(t.bytes)})${t.bytes > cfgMax ? " — acima do limite do app" : ""}`)));
+  upMax.value = String(upMaxBytes);
+  if (![...upMax.options].some((o) => o.value === upMax.value && !o.disabled)) upMax.value = String(cfgMax);
   const close = () => overlay.remove();
   const save = h("button", { class: "btn primary", type: "button" }, "Salvar configurações");
+  const tabBar = h("div", { class: "tabs modal-tabs", role: "tablist", "aria-label": "Seções das configurações do grupo" });
+  const body = h("div", { class: "group-modal-body" });
+  const panels = {};
+  const tabDefs = [["geral", "Geral"], ["canais", "Canais"], ["convite", "Convite"], ["membros", "Membros"], ["arquivos", "Arquivos"]];
+  function showTab(key) {
+    [...tabBar.querySelectorAll("button")].forEach((b) => {
+      const on = b.dataset.groupTab === key;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", String(on));
+    });
+    for (const [k, panel] of Object.entries(panels)) panel.hidden = k !== key;
+    if (key === "canais") drawChannelSummary();
+  }
+  for (const [key, label] of tabDefs) {
+    tabBar.append(h("button", { type: "button", role: "tab", "data-group-tab": key, class: key === "geral" ? "on" : "", "aria-selected": String(key === "geral"), onclick: () => showTab(key) }, label));
+  }
+
+  panels.geral = h("div", { class: "group-panel", "data-group-panel": "geral" },
+    h("div", { class: "group-photo-row" }, photoPreview,
+      h("button", { class: "btn sm", type: "button", onclick: () => fileInput.click() }, "Alterar imagem"),
+      h("button", { class: "btn sm ghost", type: "button", onclick: () => { photo = null; photoPreview.replaceChildren(h("span", null, (group.name || "G")[0])); photoPreview.style.background = "var(--own)"; } }, "Remover"), fileInput),
+    h("div", { class: "field" }, h("label", null, "Nome do grupo"), nameInput),
+    h("div", { class: "field" }, h("label", null, "Modo lento (tempo mínimo entre mensagens de cada membro)"), slowSelect,
+      h("span", { class: "hint" }, "Administradores não são limitados.")));
+  panels.canais = h("div", { class: "group-panel", "data-group-panel": "canais", hidden: true },
+    h("p", { class: "hint" }, "Os canais aparecem dentro da aba Grupos, com o nome e a imagem deste grupo."),
+    channelSummary,
+    h("button", { class: "btn primary", type: "button", onclick: () => openChannelManager(groupId) }, iconEl("hash"), " Gerenciar canais e categorias"));
+  panels.convite = h("div", { class: "group-panel", "data-group-panel": "convite", hidden: true },
+    h("p", { class: "hint" }, "Quem tiver o link entra no grupo. Você pode definir uma validade."), inviteBox);
+  panels.membros = h("div", { class: "group-panel", "data-group-panel": "membros", hidden: true },
+    h("div", { class: "sec-title" }, "Membros e administradores"), membersBox,
+    h("div", { class: "field" }, h("label", null, "Adicionar um amigo"), h("div", { class: "group-add-row" }, addSelect,
+      h("button", { class: "btn sm", type: "button", id: "addGroupMemberBtn" }, "Adicionar"))));
+  panels.arquivos = h("div", { class: "group-panel", "data-group-panel": "arquivos", hidden: true },
+    h("p", { class: "hint" }, "Controle quem pode enviar arquivos nos canais de mídia. O limite do grupo nunca passa do teto definido pelo administrador do app."),
+    h("label", { class: "group-upload-toggle" }, upEnabled, h("span", null, "Permitir envio de arquivos neste grupo")),
+    h("div", { class: "field" }, h("label", null, "Tamanho máximo por arquivo"), upMax,
+      h("span", { class: "hint" }, `Limite global do app: ${formatBytes(cfgMax)}.`)),
+    h("label", { class: "group-upload-toggle" }, upAdminOnly, h("span", null, "Somente administradores podem enviar arquivos")),
+    h("div", { class: "group-upload-warning" }, iconEl("alert"), h("span", null, "Executáveis e instaladores são bloqueados pelo app por padrão. O Firebase não verifica vírus: baixe apenas arquivos de pessoas que você conhece.")));
+  body.append(panels.geral, panels.canais, panels.convite, panels.membros, panels.arquivos);
+
   const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } },
-    h("div", { class: "modal group-modal", role: "dialog", "aria-modal": "true" },
-      h("h3", null, "Configurações do grupo"),
-      h("div", { class: "group-photo-row" }, photoPreview, h("button", { class: "btn sm", type: "button", onclick: () => fileInput.click() }, "Alterar imagem"),
-        h("button", { class: "btn sm ghost", type: "button", onclick: () => { photo = null; photoPreview.replaceChildren(h("span", null, (group.name || "G")[0])); photoPreview.style.background = "var(--own)"; } }, "Remover"), fileInput),
-      h("div", { class: "field" }, h("label", null, "Nome do grupo"), nameInput),
-      h("div", { class: "field" }, h("label", null, "Modo lento (tempo mínimo entre mensagens de cada membro)"), slowSelect,
-        h("span", { class: "hint" }, "Administradores não são limitados.")),
-      h("div", { class: "sec-title" }, "Link de convite"), inviteBox,
-      h("div", { class: "sec-title" }, "Membros e administradores"), membersBox,
-      h("div", { class: "field" }, h("label", null, "Adicionar um amigo"), h("div", { class: "group-add-row" }, addSelect,
-        h("button", { class: "btn sm", type: "button", id: "addGroupMemberBtn" }, "Adicionar"))),
-      message,
-      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: () => openGroupLog(groupId) }, "Histórico de ações"),
-        h("button", { class: "btn", type: "button", onclick: close }, "Fechar"), save)));
+    h("div", { class: "modal group-modal group-settings", role: "dialog", "aria-modal": "true", "aria-label": "Configurações do grupo" },
+      h("div", { class: "group-modal-head" },
+        h("div", null, h("h3", null, "Configurações do grupo"), h("p", null, group.name || "Grupo")),
+        h("button", { class: "btn icon ghost", type: "button", "aria-label": "Fechar", onclick: close }, iconEl("x"))),
+      tabBar,
+      body,
+      h("div", { class: "group-modal-foot" }, message,
+        h("div", { class: "btns" },
+          h("button", { class: "btn", type: "button", onclick: () => openGroupLog(groupId) }, "Histórico"),
+          h("button", { class: "btn", type: "button", onclick: close }, "Fechar"),
+          save))));
+
+  function drawChannelSummary() {
+    const channels = groupChannels(group);
+    const categories = groupCategories(group);
+    channelSummary.replaceChildren(
+      h("div", { class: "group-channel-stat" }, h("b", null, String(categories.length)), h("span", null, categories.length === 1 ? "categoria" : "categorias")),
+      h("div", { class: "group-channel-stat" }, h("b", null, String(channels.length)), h("span", null, channels.length === 1 ? "canal" : "canais")),
+      h("div", { class: "hint" }, channels.map((c) => `# ${c.name}`).slice(0, 8).join(" · ") || "Nenhum canal criado ainda."));
+  }
 
   function refreshAddSelect() {
     const currentMembers = group.members || {};
@@ -692,7 +1139,7 @@ function openGroupSettings(groupId) {
   });
   save.addEventListener("click", async () => {
     const name = nameInput.value.trim();
-    if (name.length < 2 || name.length > 32) { message.textContent = "O nome precisa ter entre 2 e 32 caracteres."; return; }
+    if (name.length < 2 || name.length > 32) { message.textContent = "O nome precisa ter entre 2 e 32 caracteres."; showTab("geral"); return; }
     save.disabled = true; message.textContent = "Salvando...";
     const updates = { [`groups/${groupId}/name`]: name, [`groups/${groupId}/photo`]: photo || null };
     if (name !== (group.name || "")) addLog(updates, groupId, "rename", { detail: `${group.name || ""} → ${name}`.slice(0, 120) });
@@ -708,6 +1155,14 @@ function openGroupSettings(groupId) {
         else updates[`groups/${groupId}/admins/${uid}`] = null;
         if (uid !== group.createdBy && was !== will) addLog(updates, groupId, will ? "promote" : "demote", { target: uid, targetName: S.names[uid] || "Usuário" });
       }
+    }
+    const chosenMax = Math.min(Number(upMax.value) || cfgMax, cfgMax);
+    const oldUp = (group.settings && group.settings.uploads) || {};
+    updates[`groups/${groupId}/settings/uploads/enabled`] = upEnabled.checked;
+    updates[`groups/${groupId}/settings/uploads/maxBytes`] = chosenMax;
+    updates[`groups/${groupId}/settings/uploads/adminOnly`] = upAdminOnly.checked;
+    if (upEnabled.checked !== (oldUp.enabled !== false) || chosenMax !== Number(oldUp.maxBytes) || upAdminOnly.checked !== !!oldUp.adminOnly) {
+      addLog(updates, groupId, "uploads", { detail: `${upEnabled.checked ? "ligado" : "desligado"}, ${formatBytes(chosenMax)}${upAdminOnly.checked ? ", só admins" : ""}` });
     }
     try {
       await update(ref(db), updates);
@@ -748,7 +1203,8 @@ function openGroupSettings(groupId) {
       h("button", { class: "btn sm danger", type: "button", onclick: () => changeInvite(false) }, "Desativar")), expSelect);
   }
   drawInvite();
-  refreshAddSelect(); drawMembers(); document.body.append(overlay); nameInput.focus();
+  refreshAddSelect(); drawMembers(); drawChannelSummary(); showTab("geral"); document.body.append(overlay);
+  if (window.innerWidth > 860) nameInput.focus();
 }
 
 function openGroupInfo(groupId) {
@@ -816,7 +1272,7 @@ function watchUserGroups() {
         } else {
           S.groups[id] = { id, ...value };
           if (S.room.type === "group" && S.room.id === id) {
-            S.room.title = value.name; S.room.photo = value.photo || null; renderHeader(); slowTick();
+            S.room.title = value.name; S.room.photo = value.photo || null; renderHeader(); slowTick(); renderComposer();
           }
         }
         renderSide();
@@ -834,6 +1290,14 @@ function watchUserGroups() {
 /* =====================  Salas / mensagens  ===================== */
 function openRoom(room) {
   if (room.type === "group" && !isGroupMember(room.id)) return toast("Você não tem acesso a este grupo.", "err");
+  if (room.type === "group") {
+    const channel = groupChannel(room.id, room.channelId || "general");
+    room = { ...room, channelId: channel.id, channelName: channel.name, channelType: channel.type, title: (S.groups[room.id] || {}).name || room.title, photo: (S.groups[room.id] || {}).photo || room.photo };
+    S.expandedGroups[room.id] = true;
+  }
+  S.sideTab = room.type === "global" ? "geral" : room.type === "dm" ? "conversas" : "grupos";
+  if (room.type === "group") S.groupPeek = room.id;
+  try { localStorage.setItem("chat_side_tab_" + S.uid, S.sideTab); } catch (e) { /* ignora */ }
   cancelVoiceDraft();
   typingOff();
   vpResetAll();
@@ -863,7 +1327,13 @@ function subscribeMessages() {
     snap.forEach((c) => { arr.push({ id: c.key, ...c.val() }); });
     const lastPrev = S.msgs && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
     S.msgs = arr; S.error = false;
-    if (lastPrev) for (const m of arr) if (m.id > lastPrev && m.userId !== S.uid && !isHidden(m.userId) && mentionsMe(m.text) && !isMutedKey(roomKey(room))) toast(`${m.username} mencionou você`, "info");
+    if (lastPrev && !isMutedKey(roomKey(room))) {
+      const tagged = arr.filter((m) => m.id > lastPrev && m.userId !== S.uid && !isHidden(m.userId) && mentionsMe(m.text));
+      if (tagged.length) {
+        const lastMention = tagged[tagged.length - 1];
+        toast(`${lastMention.username || "Alguém"} mencionou você em ${roomTitleFor(room)}.`, "mention", 6500);
+      }
+    }
     renderMessages();
     markRead(); markSeen();
   }, (err) => {
@@ -1028,6 +1498,123 @@ function voicePlayerFor(m) {
   return el;
 }
 
+const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
+function reactionPath() {
+  if (S.room.type === "global") return "globalReactions";
+  if (S.room.type === "group") return `groupReactions/${S.room.id}/${channelIdOf(S.room)}`;
+  return `privateReactions/${S.room.id}`;
+}
+function toggleReactionPicker(message, anchor) {
+  document.querySelectorAll(".reaction-picker").forEach((node) => node.remove());
+  const picker = h("div", { class: "reaction-picker", role: "group", "aria-label": "Escolher reação" },
+    ...REACTION_EMOJIS.map((emoji) => h("button", { type: "button", title: emoji, "aria-label": "Reagir com " + emoji, onclick: async () => {
+      const current = (S.reactions[message.id] || {})[S.uid];
+      try {
+        const target = ref(db, `${reactionPath()}/${message.id}/${S.uid}`);
+        if (current === emoji) await remove(target); else await set(target, emoji);
+      } catch (e) { console.error(e); toast("Não foi possível registrar a reação. Confira as regras do banco.", "err"); }
+      picker.remove();
+    } }, emoji)));
+  anchor.parentElement.append(picker);
+  const dismiss = (event) => { if (!picker.contains(event.target) && event.target !== anchor) { picker.remove(); document.removeEventListener("pointerdown", dismiss, true); } };
+  document.addEventListener("pointerdown", dismiss, true);
+}
+function reactionStrip(message) {
+  const items = S.reactions[message.id] || {};
+  const counts = new Map();
+  for (const [uid, emoji] of Object.entries(items)) {
+    if (!REACTION_EMOJIS.includes(emoji)) continue;
+    const item = counts.get(emoji) || { count: 0, mine: false };
+    item.count += 1; if (uid === S.uid) item.mine = true;
+    counts.set(emoji, item);
+  }
+  if (!counts.size) return null;
+  const chips = [...counts.entries()].map(([emoji, info]) => h("button", {
+    class: "reaction-chip" + (info.mine ? " mine" : ""), type: "button", title: `${info.count} reação(ões) · ${emoji}`,
+    "aria-label": `${emoji}, ${info.count} reações`, onclick: async () => {
+      try {
+        const target = ref(db, `${reactionPath()}/${message.id}/${S.uid}`);
+        const current = items[S.uid];
+        if (current === emoji) await remove(target); else await set(target, emoji);
+      } catch (e) { console.error(e); toast("Não foi possível alterar sua reação.", "err"); }
+    }
+  }, emoji, h("span", null, String(info.count))));
+  return h("div", { class: "reaction-row" }, ...chips);
+}
+
+function findYouTubeVideo(text) {
+  const urls = String(text || "").match(/https?:\/\/[^\s<>]+/gi) || [];
+  for (const raw of urls) {
+    try {
+      const clean = raw.replace(/[),.!?]+$/, "");
+      const url = new URL(clean);
+      const host = url.hostname.toLowerCase().replace(/^www\./, "");
+      let id = "";
+      if (host === "youtu.be") id = url.pathname.split("/").filter(Boolean)[0] || "";
+      else if (["youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"].includes(host)) {
+        id = url.searchParams.get("v") || "";
+        if (!id) id = (url.pathname.match(/^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/) || [])[1] || "";
+      }
+      if (/^[A-Za-z0-9_-]{11}$/.test(id)) return { id, url: `https://www.youtube.com/watch?v=${id}`, raw: clean };
+    } catch (e) { /* URL inválida: ignora */ }
+  }
+  return null;
+}
+function youtubeCard(text, video = findYouTubeVideo(text)) {
+  if (!video) return null;
+  const image = h("img", { src: `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`, alt: "Miniatura do vídeo do YouTube", loading: "lazy", decoding: "async", width: "320", height: "180", referrerpolicy: "no-referrer" });
+  const thumb = h("div", { class: "youtube-thumb" },
+    h("span", { class: "youtube-skeleton", "aria-hidden": "true" }),
+    image,
+    h("span", { class: "youtube-play" }, iconEl("play")));
+  let attempts = 0;
+  image.addEventListener("load", () => thumb.classList.add("loaded"));
+  image.addEventListener("error", () => {
+    if (attempts++ === 0) { image.src = `https://i.ytimg.com/vi/${video.id}/mqdefault.jpg`; return; }
+    thumb.classList.add("no-thumb");
+    image.remove();
+  });
+  return h("a", { class: "youtube-card", href: video.url, target: "_blank", rel: "noopener noreferrer nofollow", "aria-label": "Abrir vídeo no YouTube" },
+    thumb,
+    h("div", { class: "youtube-card-meta" },
+      h("span", { class: "youtube-brand" }, "YouTube"),
+      h("b", null, "Vídeo do YouTube"),
+      h("span", { class: "youtube-cta" }, "Assistir", iconEl("external"))));
+}
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  const num = (v, d) => v.toFixed(d).replace(".", ",");
+  return n < 1024 ? `${num(n, 0)} B` : n < 1024 * 1024 ? `${num(n / 1024, 0)} KB` : `${num(n / 1024 / 1024, 1)} MB`;
+}
+async function downloadGroupAttachment(message) {
+  if (S.room.type !== "group" || !message.attachment || !message.attachment.id) return;
+  const meta = message.attachment;
+  try {
+    const snap = await get(ref(db, `groupAttachments/${S.room.id}/${channelIdOf(S.room)}/${meta.id}`));
+    const file = snap.val();
+    if (!file || typeof file.data !== "string") throw new Error("Arquivo não encontrado ou sem permissão de acesso.");
+    const [header, payload] = file.data.split(",", 2);
+    const mime = (header.match(/^data:([^;]+)/) || [])[1] || meta.mime || "application/octet-stream";
+    const binary = atob(payload || "");
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    const link = document.createElement("a"); link.href = blobUrl; link.download = meta.name || "arquivo"; document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+  } catch (e) { console.error("Falha ao baixar anexo:", e); toast(e.message || "Não foi possível baixar o arquivo.", "err"); }
+}
+function attachmentCard(message) {
+  const meta = message.attachment;
+  if (!meta) return null;
+  const ext = meta.ext || extensionOf(meta.name);
+  const kind = fileKindLabel(ext, meta.mime);
+  const typeLabel = ext ? ext.toUpperCase() : "Arquivo";
+  return h("div", { class: "attachment-card" },
+    h("div", { class: "attachment-icon" }, kind),
+    h("div", { class: "attachment-meta" }, h("b", null, meta.name || "Arquivo"), h("small", null, `${typeLabel} · ${formatBytes(meta.size)}`)),
+    h("button", { class: "btn sm", type: "button", onclick: () => downloadGroupAttachment(message) }, iconEl("download"), " Baixar"));
+}
+
 function msgEl(m, grouped) {
   const own = m.userId === S.uid;
   const name = m.username || S.names[m.userId] || "?";
@@ -1057,29 +1644,56 @@ function msgEl(m, grouped) {
       h("div", { class: "voice-label" }, iconEl("mic"), h("span", null, `Mensagem de voz · ${formatVoiceDuration(m.audioDuration)}`)),
       voicePlayerFor(m));
   } else {
+    const yt = findYouTubeVideo(m.text);
+    const ytOnly = !!(yt && !String(m.text || "").replace(yt.raw, "").trim());
     const md = h("div", { class: "md" });
-    md.innerHTML = renderMarkdown(maskWords(m.text));
+    md.innerHTML = renderMarkdown(maskWords(ytOnly ? "" : m.text));
     decorateMentions(md);
-    body = h("div", null, md, m.editedAt ? h("span", { class: "edited" }, "(editado)") : null);
+    body = h("div", null, ytOnly ? null : md, youtubeCard(m.text, yt), attachmentCard(m), m.editedAt ? h("span", { class: "edited" }, "(editado)") : null);
   }
 
   const tools = S.editing !== m.id ? h("div", { class: "tools" },
+    !S.muted ? h("button", { class: "btn icon sm ghost", title: "Reagir", "aria-label": "Adicionar reação", onclick: (e) => { e.stopPropagation(); toggleReactionPicker(m, e.currentTarget); } }, iconEl("smile")) : null,
     !S.muted ? h("button", { class: "btn icon sm ghost", title: "Responder", "aria-label": "Responder", onclick: () => startReply(m) }, "↩") : null,
+    !S.muted && !m.attachment ? h("button", { class: "btn icon sm ghost", title: "Encaminhar", "aria-label": "Encaminhar mensagem", onclick: () => openForwardDialog(m) }, iconEl("forward")) : null,
     own && !m.audioData && !m.poll ? h("button", { class: "btn icon sm ghost", title: "Editar", "aria-label": "Editar", onclick: () => { S.editing = m.id; renderMessages(); } }, iconEl("edit")) : null,
     canPin() ? h("button", { class: "btn icon sm ghost", title: S.pins && S.pins[m.id] ? "Desafixar" : "Fixar", "aria-label": "Fixar", onclick: () => (S.pins && S.pins[m.id] ? unpin(m.id) : pinMsg(m)) }, iconEl("pin")) : null,
     !own ? h("button", { class: "btn icon sm ghost", title: "Denunciar", "aria-label": "Denunciar", onclick: () => openReport(m) }, iconEl("flag")) : null,
     canDelete ? h("button", { class: "btn icon sm ghost danger", title: "Apagar", "aria-label": "Apagar", onclick: () => deleteMsg(m) }, iconEl("trash")) : null) : null;
 
-  const quote = m.replyTo ? h("button", { class: "reply-quote", type: "button", onclick: () => jumpTo(m.replyTo.id) },
-    h("b", null, m.replyTo.username), h("span", null, m.replyTo.text)) : null;
-  const row = h("div", { class: "msg" + (own ? " own" : "") + (grouped ? " grouped" : " first") + (!own && mentionsMe(m.text) ? " mentioned" : ""), "data-id": m.id },
+  const isForwarded = !!(m.replyTo && m.replyTo.id === "__forwarded__");
+  const quote = isForwarded
+    ? h("div", { class: "forwarded-label" }, iconEl("forward"), h("span", null, "Encaminhada de "), h("b", null, "@" + m.replyTo.username))
+    : m.replyTo ? h("button", { class: "reply-quote", type: "button", onclick: () => jumpTo(m.replyTo.id) },
+      h("b", null, m.replyTo.username), h("span", null, m.replyTo.text)) : null;
+  const taggedMe = !own && mentionsMe(m.text);
+  const row = h("div", { class: "msg" + (own ? " own" : "") + (grouped ? " grouped" : " first") + (taggedMe ? " mentioned" : ""), "data-id": m.id },
     av(m.userId, name, { size: "sm" }),
     h("div", { class: "col" },
-      h("div", { class: "msg-head" }, h("span", { class: "who" }, name), h("span", { class: "when" }, timeHM(m.timestamp))),
-      h("div", { class: "bubble" }, quote, body)),
+      h("div", { class: "msg-head" }, h("span", { class: "who" }, name), h("span", { class: "when" }, timeHM(m.timestamp)), taggedMe ? h("span", { class: "mention-mark", title: "Você foi mencionado" }, iconEl("atSign"), "Você") : null),
+      h("div", { class: "bubble" }, quote, body), reactionStrip(m)),
     tools);
-  // toque em telas sem hover mostra as ferramentas
+  // toque em telas sem hover mostra as ferramentas; toque longo abre as reações
+  let pressTimer = null, pressFired = false, pressX = 0, pressY = 0;
+  const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+  row.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" || e.target.closest("button,a,textarea,.vp")) return;
+    clearPress();
+    pressX = e.clientX; pressY = e.clientY;
+    pressTimer = setTimeout(() => {
+      pressTimer = null; pressFired = true;
+      document.querySelectorAll(".msg.active").forEach((x) => x.classList.remove("active"));
+      row.classList.add("active");
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (_) { /* ignora */ } }
+      const reactBtn = row.querySelector('.tools button[title="Reagir"]');
+      if (reactBtn && !S.muted) toggleReactionPicker(m, reactBtn);
+    }, 450);
+  });
+  row.addEventListener("pointerup", clearPress);
+  row.addEventListener("pointercancel", clearPress);
+  row.addEventListener("pointermove", (e) => { if (pressTimer && Math.abs(e.clientX - pressX) + Math.abs(e.clientY - pressY) > 10) clearPress(); });
   row.addEventListener("click", (e) => {
+    if (pressFired) { pressFired = false; return; }
     if (e.target.closest("button,a,textarea,.vp")) return;
     if (e.target.closest(".avatar,.who")) { openProfile(m.userId); return; }
     const was = row.classList.contains("active");
@@ -1187,13 +1801,163 @@ async function deleteMsg(m) {
   const ok = await confirmDialog({ title: "Apagar mensagem?", text: "Essa ação não pode ser desfeita.", ok: "Apagar", danger: true });
   if (!ok) return;
   try {
-    if (S.room.type === "group" && m.userId !== S.uid) {
+    if (S.room.type === "group") {
       const upd = { [`${msgBase()}/${m.id}`]: null };
-      addLog(upd, S.room.id, "delete_message", { target: m.userId, targetName: m.username || S.names[m.userId] || "?", detail: snippet(m.text).slice(0, 60) });
+      if (m.attachment && m.attachment.id) {
+        upd[`groupAttachments/${S.room.id}/${channelIdOf(S.room)}/${m.attachment.id}`] = null;
+      }
+      if (m.userId !== S.uid) {
+        addLog(upd, S.room.id, "delete_message", { target: m.userId, targetName: m.username || S.names[m.userId] || "?", detail: snippet(m.text).slice(0, 60) });
+      }
       await update(ref(db), upd);
     } else await remove(ref(db, `${msgBase()}/${m.id}`));
     if (S.pins && S.pins[m.id] && canPin()) unpin(m.id, true);
   } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+
+
+/* =====================  Encaminhar mensagens  ===================== */
+function forwardedTextFor(m) {
+  if (m.audioData) return "🎙️ Mensagem de voz";
+  if (m.poll) {
+    const opts = pollOptions(m);
+    const lines = opts.map((option, i) => `${i + 1}. ${String(option)}`);
+    return [`📊 Enquete: ${String(m.text || "").trim()}`, ...lines, m.poll.closed ? "Enquete encerrada." : ""].filter(Boolean).join("\n").slice(0, 2000);
+  }
+  return String(m.text || "").trim().slice(0, 2000);
+}
+
+function forwardTargets() {
+  const targets = [{ type: "global", id: "global", title: "Chat global", subtitle: "Todos os usuários" }];
+  for (const group of Object.values(S.groups || {}).sort((a, b) => (a.name || "").localeCompare(b.name || ""))) {
+    for (const channel of groupChannels(group)) targets.push({ type: "group", id: group.id, channelId: channel.id, channelName: channel.name, channelType: channel.type, title: group.name || "Grupo", subtitle: `#${channel.name} · ${Object.keys(group.members || {}).length} membros`, photo: group.photo });
+  }
+  for (const uid of Object.keys(S.friends || {}).sort((a, b) => (S.names[a] || "").localeCompare(S.names[b] || ""))) {
+    targets.push({ type: "dm", id: roomIdFor(S.uid, uid), uid, title: S.names[uid] || "Usuário", subtitle: "Conversa privada" });
+  }
+  return targets.filter((target) => roomKey(target) !== roomKey(S.room));
+}
+
+async function forwardMessageTo(message, target) {
+  if (S.muted) throw new Error("Você está silenciado e não pode encaminhar mensagens.");
+  if (target.type === "dm") {
+    if (!S.friends[target.uid]) throw new Error("Essa conversa não está mais disponível.");
+    if (S.restr.dms || isHidden(target.uid) || (S.hidden[target.uid] && !S.isAdmin)) throw new Error("Você não pode enviar mensagens para esse usuário.");
+  }
+  if (target.type === "group") {
+    if (!isGroupMember(target.id)) throw new Error("Você não participa mais desse grupo.");
+    if (S.restr.groups) throw new Error("Um administrador bloqueou seu envio em grupos.");
+    const channel = groupChannel(target.id, target.channelId || "general");
+    if (channel.readOnly && !isGroupAdmin(target.id)) throw new Error("Esse canal permite mensagens somente de administradores.");
+    if (message.attachment) throw new Error("Anexos não podem ser encaminhados nesta versão. Baixe e envie o arquivo novamente no canal de destino.");
+  }
+  if (target.type === "global" && !S.isAdmin) {
+    const cfgSnap = await get(ref(db, "config/global"));
+    const cfg = cfgSnap.val() || {};
+    if (cfg.locked) throw new Error("O chat global está fechado para mensagens.");
+  }
+
+  const text = forwardedTextFor(message);
+  if (!text) throw new Error("Esta mensagem não possui conteúdo para encaminhar.");
+  const blocked = blockedText(text);
+  if (blocked) throw new Error(blocked);
+  if (message.audioData && S.restr.voice) throw new Error("Um administrador bloqueou o envio de mensagens de voz.");
+
+  const source = message.replyTo && message.replyTo.id === "__forwarded__"
+    ? message.replyTo
+    : { userId: message.userId, username: message.username || S.names[message.userId] || "Usuário", text };
+  const data = {
+    userId: S.uid,
+    username: S.name,
+    text,
+    timestamp: serverTimestamp(),
+    replyTo: {
+      id: "__forwarded__",
+      userId: String(source.userId || message.userId || ""),
+      username: String(source.username || "Usuário").slice(0, 20),
+      text: snippet(source.text || text) || "(mensagem)",
+    },
+  };
+  if (message.audioData) {
+    data.audioData = message.audioData;
+    data.audioDuration = Number(message.audioDuration) || 1;
+  }
+
+  const base = target.type === "global" ? "messages" : target.type === "group" ? msgBase(target) : `privateMessages/${target.id}/messages`;
+  const id = push(ref(db, base)).key;
+  if (target.type === "group") {
+    const group = S.groups[target.id] || {};
+    const slow = Number(group.settings && group.settings.slowMode) || 0;
+    if (slow > 0 && !isGroupAdmin(target.id)) {
+      const lastSnap = await get(ref(db, `groupLast/${target.id}/${S.uid}`));
+      const last = Number(lastSnap.val()) || 0;
+      const wait = slow * 1000 - (Date.now() + S.offset - last);
+      if (wait > 0) throw new Error(`Modo lento ativo nesse grupo. Aguarde ${Math.ceil(wait / 1000)}s.`);
+    }
+    await update(ref(db), { [`${base}/${id}`]: data, [`groupLast/${target.id}/${S.uid}`]: serverTimestamp() });
+  } else if (target.type === "global") {
+    if (!S.isAdmin) {
+      const [cfgSnap, lastSnap] = await Promise.all([get(ref(db, "config/global")), get(ref(db, `globalLast/${S.uid}`))]);
+      const slow = Number((cfgSnap.val() || {}).slowMode) || 0;
+      const last = Number(lastSnap.val()) || 0;
+      const wait = slow * 1000 - (Date.now() + S.offset - last);
+      if (slow > 0 && wait > 0) throw new Error(`Modo lento ativo no chat global. Aguarde ${Math.ceil(wait / 1000)}s.`);
+    }
+    await update(ref(db), { [`${base}/${id}`]: data, [`globalLast/${S.uid}`]: serverTimestamp() });
+  } else {
+    await set(ref(db, `${base}/${id}`), data);
+  }
+}
+
+function openForwardDialog(message) {
+  if (document.querySelector(".forward-dlg")) return;
+  const targets = forwardTargets();
+  const search = h("input", { class: "input", type: "search", placeholder: "Buscar conversa, grupo ou pessoa...", autocomplete: "off", "aria-label": "Buscar destino" });
+  const list = h("div", { class: "forward-targets" });
+  const note = h("div", { class: "form-msg forward-status", role: "status" });
+  const previewText = message.audioData ? "Mensagem de voz" : message.poll ? `Enquete · ${String(message.text || "").slice(0, 90)}` : String(message.text || "").replace(/\s+/g, " ").trim().slice(0, 110);
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
+
+  function drawTargets() {
+    const q = search.value.trim().toLocaleLowerCase("pt-BR");
+    const found = targets.filter((item) => `${item.title} ${item.subtitle}`.toLocaleLowerCase("pt-BR").includes(q));
+    if (!found.length) return list.replaceChildren(h("div", { class: "empty" }, "Nenhuma conversa encontrada."));
+    list.replaceChildren(...found.map((target) => {
+      const picture = target.type === "global"
+        ? h("div", { class: "avatar forward-avatar global" }, iconEl("hash"))
+        : target.type === "group"
+          ? avatar(target.title, { photo: target.photo, size: "sm" })
+          : av(target.uid, target.title, { size: "sm", online: dotOf(target.uid) });
+      const row = h("button", { class: "forward-target", type: "button", onclick: async () => {
+        if (row.disabled) return;
+        row.disabled = true; note.textContent = `Encaminhando para ${target.title}...`;
+        try {
+          await forwardMessageTo(message, target);
+          close(); toast(`Mensagem encaminhada para ${target.title}.`, "ok");
+        } catch (e) {
+          console.error("Falha ao encaminhar mensagem:", e);
+          note.textContent = e.message || "Não foi possível encaminhar a mensagem.";
+          row.disabled = false;
+        }
+      } }, picture,
+      h("span", { class: "forward-target-meta" }, h("b", null, target.title), h("small", null, target.subtitle)),
+      h("span", { class: "forward-target-action" }, iconEl("forward")));
+      return row;
+    }));
+  }
+
+  search.addEventListener("input", drawTargets);
+  const ov = h("div", { class: "overlay forward-dlg", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal forward-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "forwardTitle" },
+      h("div", { class: "forward-heading" }, h("div", null, h("h3", { id: "forwardTitle" }, "Encaminhar mensagem"), h("p", null, previewText || "Conteúdo selecionado")),
+        h("button", { class: "btn icon sm ghost", type: "button", "aria-label": "Fechar", onclick: close }, iconEl("x"))),
+      search, list, note,
+      h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancelar"))));
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(ov);
+  drawTargets();
+  search.focus();
 }
 
 /* =====================  Regras do admin: links, palavras, aviso  ===================== */
@@ -1365,20 +2129,22 @@ function drawSeen() {
 S.pins = {}; S.votes = {};
 const pollEls = new Map();
 let exKey = null, exUnsubs = [];
-const pinPath = () => (S.room.type === "global" ? "globalPins" : `groupPins/${S.room.id}`);
-const votePath = () => (S.room.type === "global" ? "pollVotes/global" : `pollVotes/group/${S.room.id}`);
+const pinPath = () => S.room.type === "global" ? "globalPins" : (channelIdOf(S.room) === "general" ? `groupPins/${S.room.id}` : `groupChannelPins/${S.room.id}/${channelIdOf(S.room)}`);
+const votePath = () => S.room.type === "global" ? "pollVotes/global" : (channelIdOf(S.room) === "general" ? `pollVotes/group/${S.room.id}` : `pollVotes/channelGroup/${S.room.id}/${channelIdOf(S.room)}`);
 const canPin = () => (S.room.type === "global" ? S.isAdmin : S.room.type === "group" && isGroupAdmin(S.room.id));
 function subscribeRoomExtras() {
   const r = S.room, k = roomKey(r);
   if (k === exKey) return;
   exKey = k; exUnsubs.forEach((f) => f()); exUnsubs = [];
-  S.pins = {}; S.votes = {}; S.peerSeen = 0; pollEls.clear(); drawPins();
+  S.pins = {}; S.votes = {}; S.reactions = {}; S.peerSeen = 0; pollEls.clear(); drawPins();
   if (r.type === "dm") {
     exUnsubs.push(onValue(ref(db, `privateMessages/${r.id}/seen/${r.uid}`), (s) => { if (roomKey(S.room) !== k) return; S.peerSeen = Number(s.val()) || 0; drawSeen(); }, () => {}));
+    exUnsubs.push(onValue(ref(db, reactionPath()), (s) => { if (roomKey(S.room) !== k) return; S.reactions = s.val() || {}; renderMessages(); }, () => {}));
     return;
   }
   exUnsubs.push(onValue(ref(db, pinPath()), (s) => { if (roomKey(S.room) !== k) return; S.pins = s.val() || {}; drawPins(); renderMessages(); }, () => {}));
   exUnsubs.push(onValue(ref(db, votePath()), (s) => { if (roomKey(S.room) !== k) return; S.votes = s.val() || {}; refreshPolls(); }, () => {}));
+  exUnsubs.push(onValue(ref(db, reactionPath()), (s) => { if (roomKey(S.room) !== k) return; S.reactions = s.val() || {}; renderMessages(); }, () => {}));
 }
 async function pinMsg(m) {
   if (Object.keys(S.pins || {}).length >= 10) return toast("Limite de 10 mensagens fixadas. Desafixe alguma antes.", "err");
@@ -1661,7 +2427,7 @@ function renderComposer() {
   const groupLost = S.room.type === "group" && !isGroupMember(S.room.id);
   const globalLocked = S.room.type === "global" && !S.isAdmin && !!(S.cfg && S.cfg.locked);
   const dmBlocked = S.room.type === "dm" && (!!S.restr.dms || (!!S.hidden[S.room.uid] && !S.isAdmin));
-  const groupBlocked = S.room.type === "group" && !!S.restr.groups;
+  const groupBlocked = S.room.type === "group" && (!!S.restr.groups || (!!groupChannel(S.room.id, S.room.channelId).readOnly && !isGroupAdmin(S.room.id)));
   const off = S.muted || dmLost || groupLost || globalLocked || dmBlocked || groupBlocked;
   const recording = !!voiceRecorder && voiceRecorder.state === "recording";
   const voiceLocked = voiceRequestPending || recording || !!voicePendingBlob || sendingVoice;
@@ -1671,13 +2437,23 @@ function renderComposer() {
   $("emojiBtn").disabled = off || voiceLocked;
   $("pollBtn").hidden = S.room.type === "dm";
   $("pollBtn").disabled = off || voiceLocked;
+  const attachBtn = $("attachBtn");
+  if (attachBtn) {
+    const isMediaChannel = S.room.type === "group" && S.room.channelType === "media";
+    const policy = isMediaChannel ? uploadPolicy(S.room.id) : { allowed: false };
+    attachBtn.hidden = !isMediaChannel;
+    attachBtn.disabled = off || sendingVoice || S.attachmentBusy || !policy.allowed;
+    if (policy.allowed) attachBtn.title = `Anexar arquivo (até ${formatBytes(policy.maxBytes)})`;
+    else if (isMediaChannel && policy.reason) attachBtn.title = policy.reason;
+    else attachBtn.title = "Anexar arquivo";
+  }
   $("voiceBtn").disabled = off || !!S.restr.voice || sendingVoice || voiceRequestPending || (!!voicePendingBlob && !recording);
   $("voiceCancel").disabled = sendingVoice;
   $("voiceSend").disabled = off || sendingVoice || !voicePendingBlob || slowWait;
   $("voiceBtn").classList.toggle("recording", recording);
   const b = $("banner");
   b.hidden = !off;
-  const bannerText = S.muted ? (S.mutedUntil > Date.now() + S.offset && !S.blockedFlag ? `Você está silenciado até ${timeHM(S.mutedUntil)}${dayKey(S.mutedUntil) !== dayKey(Date.now()) ? " de " + dayLabel(S.mutedUntil).toLowerCase() : ""}.` : "Você foi silenciado por um administrador e não pode enviar mensagens.") : S.room.type === "dm" && S.restr.dms ? "Um administrador bloqueou você de enviar mensagens privadas." : S.room.type === "group" && S.restr.groups ? "Um administrador bloqueou você de escrever em grupos." : dmBlocked ? "Esse usuário não pode receber mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : globalLocked ? "O chat global está fechado para mensagens no momento." : "";
+  const bannerText = S.muted ? (S.mutedUntil > Date.now() + S.offset && !S.blockedFlag ? `Você está silenciado até ${timeHM(S.mutedUntil)}${dayKey(S.mutedUntil) !== dayKey(Date.now()) ? " de " + dayLabel(S.mutedUntil).toLowerCase() : ""}.` : "Você foi silenciado por um administrador e não pode enviar mensagens.") : S.room.type === "dm" && S.restr.dms ? "Um administrador bloqueou você de enviar mensagens privadas." : S.room.type === "group" && S.restr.groups ? "Um administrador bloqueou você de escrever em grupos." : S.room.type === "group" && groupChannel(S.room.id, S.room.channelId).readOnly && !isGroupAdmin(S.room.id) ? "Este canal permite mensagens somente de administradores." : dmBlocked ? "Esse usuário não pode receber mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : globalLocked ? "O chat global está fechado para mensagens no momento." : "";
   b.className = "banner " + (/silenciado|bloqueou/.test(bannerText) ? "danger" : "warn");
   b.replaceChildren(h("span", { class: "notice-ic" }, iconEl(/silenciado|bloqueou/.test(bannerText) ? "alert" : "info")), h("div", { class: "notice-body" }, h("div", { class: "notice-title" }, /silenciado|bloqueou/.test(bannerText) ? "Envio bloqueado" : "Conversa indisponível"), h("div", { class: "notice-text" }, bannerText)));
   if (off && recording) cancelVoiceDraft();
@@ -1831,6 +2607,62 @@ $("voiceBtn").addEventListener("click", () => {
 $("voiceCancel").addEventListener("click", cancelVoiceDraft);
 $("voiceSend").addEventListener("click", sendVoice);
 
+$("attachBtn").addEventListener("click", () => {
+  if (S.room.type !== "group" || S.room.channelType !== "media") return;
+  const policy = uploadPolicy(S.room.id);
+  if (!policy.allowed) return toast(policy.reason, "err");
+  $("fileInput").click();
+});
+$("fileInput").addEventListener("change", async () => {
+  const file = $("fileInput").files && $("fileInput").files[0];
+  $("fileInput").value = "";
+  if (file) await sendGroupAttachment(file);
+});
+
+async function sendGroupAttachment(file) {
+  if (S.attachmentBusy || S.room.type !== "group" || S.room.channelType !== "media") return;
+  const groupId = S.room.id;
+  const policy = uploadPolicy(groupId);
+  if (!policy.allowed) return toast(policy.reason, "err");
+  if (file.size <= 0) return toast("O arquivo está vazio.", "err");
+  if (file.size > policy.maxBytes) return toast(`O limite deste canal é ${formatBytes(policy.maxBytes)} por arquivo.`, "err", 6500);
+  const name = String(file.name || "arquivo").slice(0, 100);
+  const ext = extensionOf(name);
+  if (!policy.allowExecutables && DANGEROUS_EXT.has(ext)) {
+    return toast("Arquivos executáveis e instaladores estão bloqueados por segurança. Peça ao administrador para liberar.", "err", 7000);
+  }
+  const mime = normalizeUploadMime(file, ext);
+  if (slowBlocked()) return;
+  const channelId = channelIdOf(S.room), base = msgBase();
+  const messageId = push(ref(db, base)).key;
+  const attachmentId = push(ref(db, `groupAttachments/${groupId}/${channelId}`)).key;
+  S.attachmentBusy = true; renderComposer();
+  try {
+    const normalizedBlob = new Blob([file], { type: mime });
+    const dataUrl = await blobToDataURL(normalizedBlob);
+    if (dataUrl.length > MAX_UPLOAD_DATA) throw new Error(`O arquivo excedeu o limite de dados após a preparação. Use um arquivo de até ${formatBytes(policy.maxBytes)}.`);
+    const timestamp = serverTimestamp();
+    const message = {
+      userId: S.uid, username: S.name, text: `📎 ${name}`, timestamp,
+      attachment: { id: attachmentId, name, mime, ext, size: file.size, uploadedBy: S.uid },
+    };
+    const attachment = { name, mime, ext, size: file.size, data: dataUrl, uploadedBy: S.uid, uploadedAt: serverTimestamp() };
+    await update(ref(db), {
+      [`${base}/${messageId}`]: message,
+      [`groupAttachments/${groupId}/${channelId}/${attachmentId}`]: attachment,
+      [`groupLast/${groupId}/${S.uid}`]: serverTimestamp(),
+    });
+    if (roomKey(S.room) === `g:${groupId}:${channelId}`) S.stick = true;
+    toast(`Arquivo enviado (${formatBytes(file.size)}).`, "ok");
+  } catch (e) {
+    console.error("Falha ao enviar anexo:", e);
+    const denied = String(e && (e.code || e.message) || "").toUpperCase().includes("PERMISSION_DENIED");
+    toast(denied
+      ? "O Firebase recusou o anexo. Confira se você ainda é membro do grupo, se o canal permite arquivos e se o limite foi liberado nas regras."
+      : (e.message || "Não foi possível enviar o arquivo. Verifique as regras do Realtime Database."), "err", 7000);
+  } finally { S.attachmentBusy = false; renderComposer(); }
+}
+
 function autosize() {
   const t = $("input");
   t.style.height = "auto";
@@ -1915,10 +2747,13 @@ function updateMention() {
   mIndex = 0; drawMention();
 }
 function drawMention() {
-  mentionPop.replaceChildren(...mItems.map((n, i) => h("button", {
-    type: "button", class: "mention-item" + (i === mIndex ? " on" : ""),
-    onmousedown: (e) => { e.preventDefault(); pickMention(i); },
-  }, av(S.byName[n], n, { size: "sm", online: dotOf(S.byName[n]) }), h("span", null, n))));
+  mentionPop.replaceChildren(
+    h("div", { class: "mention-pop-head" }, h("span", null, iconEl("atSign"), "Mencionar alguém"), h("small", null, "Enter para selecionar")),
+    h("div", { class: "mention-pop-list" }, ...mItems.map((n, i) => h("button", {
+      type: "button", class: "mention-item" + (i === mIndex ? " on" : ""),
+      onpointerdown: (e) => { e.preventDefault(); pickMention(i); },
+      "aria-selected": i === mIndex ? "true" : "false",
+    }, av(S.byName[n], n, { size: "sm", online: dotOf(S.byName[n]) }), h("span", { class: "mention-item-name" }, n), isOnline(S.byName[n]) ? h("small", { class: "mention-online" }, "Online") : null))));
   mentionPop.hidden = false;
 }
 function pickMention(i) {
@@ -2078,6 +2913,7 @@ $("logoutBtn").addEventListener("click", () => { typingOff(); logout(); });
 const closeDrawer = () => $("app").classList.remove("drawer");
 $("drawerBtn").addEventListener("click", () => $("app").classList.add("drawer"));
 $("scrim").addEventListener("click", closeDrawer);
+document.querySelectorAll("#sideTabs [data-side-tab]").forEach((btn) => btn.addEventListener("click", () => setSideTab(btn.dataset.sideTab)));
 
 /* Redimensionar a barra lateral com mouse, toque ou teclado. */
 const sidebarResizer = $("sidebarResizer");
@@ -2219,6 +3055,15 @@ onValue(ref(db, `settings/${S.uid}/appearance`), (snap) => {
   applyThemeColors(S.appearance);
 });
 onValue(ref(db, ".info/serverTimeOffset"), (snap) => { S.offset = Number(snap.val()) || 0; });
+onValue(ref(db, "config/uploads"), (snap) => {
+  const v = snap.val() || {};
+  S.uploadsCfg = {
+    enabled: v.enabled !== false,
+    maxBytes: Number(v.maxBytes) || UPLOAD_TIERS[1].bytes,
+    allowExecutables: v.allowExecutables === true,
+  };
+  renderComposer();
+}, () => {});
 document.addEventListener("visibilitychange", () => { markRead(); markSeen(); });
 window.addEventListener("focus", markRead);
 watchUserGroups();
