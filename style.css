@@ -260,7 +260,7 @@ body.resizing-sidebar { cursor: col-resize; user-select: none; }
 .msg.grouped .msg-head, .msg.own .msg-head .who { display: none; }
 .msg.own.grouped .msg-head { display: none; }
 .bubble {
-    position: relative; padding: 9px 14px; border-radius: 18px; background: var(--surface-2); border: 1px solid var(--border);
+    min-width: 0; max-width: 100%; position: relative; padding: 9px 14px; border-radius: 18px; background: var(--surface-2); border: 1px solid var(--border);
     word-break: break-word; overflow-wrap: anywhere; line-height: 1.45;
 }
 .msg:not(.own) .bubble { border-bottom-left-radius: 6px; }
@@ -1185,19 +1185,24 @@ html { background: var(--bg); }
 .youtube-card-meta span { color: var(--muted); font-size: 11px; }
 
 /* Arquivos pequenos anexados aos canais de mídia */
-.attachment-card { display: flex; align-items: center; gap: 10px; width: min(420px, 100%); margin-top: 8px; padding: 9px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); }
+.attachment-card { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 360px; min-width: 0; box-sizing: border-box; margin-top: 6px; padding: 7px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); }
 .attachment-icon { display: grid; place-items: center; width: 39px; height: 43px; flex: none; border-radius: 9px; background: color-mix(in srgb, var(--accent) 15%, var(--surface)); color: var(--accent); font-size: 10px; font-weight: 900; }
 .attachment-meta { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
 .attachment-meta b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .attachment-meta small { color: var(--muted); font-size: 10.5px; }
 .attachment-card .btn { flex: none; }
+.attachment-wrap { width: 100%; max-width: 360px; min-width: 0; }
+.attachment-preview { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.attachment-preview .btn { min-height: 28px; padding: 0 9px; font-size: 11.5px; }
+.attachment-preview img { display: block; width: 100%; max-height: 280px; object-fit: contain; border-radius: 10px; background: rgba(0,0,0,.25); cursor: zoom-in; }
+.attachment-preview-note { color: var(--muted); font-size: 11.5px; }
 .attach-button:not([hidden]) { color: var(--accent); }
 @media (max-width: 520px) {
   .channel-manager-modal { width: 100%; max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); padding: 15px; border-radius: 16px; }
   .channel-manager-head p { max-width: 230px; }
   .channel-item { min-height: 36px; }
   .reaction-picker { max-width: calc(100vw - 28px); flex-wrap: wrap; }
-  .youtube-card { width: min(300px, 100%); }
+  .youtube-card { max-width: 300px; }
   .attachment-card { gap: 7px; padding: 7px; }
   .attachment-card .btn { min-height: 30px; padding: 0 8px; font-size: 11px; }
 }
@@ -1277,8 +1282,9 @@ html { background: var(--bg); }
     font-size: 10.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; text-align: left;
 }
 .channel-category-btn:hover { color: var(--text); background: var(--surface-2); }
-.channel-category-btn svg { width: 12px; height: 12px; flex: none; transition: transform .15s ease; }
-.channel-category-btn.collapsed svg { transform: rotate(-90deg); }
+.channel-category-btn svg { width: 13px; height: 13px; flex: none; }
+.channel-category-btn.collapsed { opacity: .65; }
+.channel-category-btn .cat-count { margin-left: auto; padding: 1px 6px; border-radius: 999px; background: var(--surface-2); font-size: 10px; letter-spacing: 0; }
 .channel-item { margin-left: 14px; width: calc(100% - 14px); }
 .channel-item.active { box-shadow: inset 3px 0 0 var(--accent); }
 .channel-hash svg { width: 15px; height: 15px; }
@@ -1334,7 +1340,7 @@ html { background: var(--bg); }
    Prévia compacta de vídeos do YouTube
    ========================================================= */
 .youtube-card {
-    display: flex; align-items: stretch; gap: 10px; width: min(370px, 100%);
+    display: flex; align-items: stretch; gap: 10px; width: 100%; max-width: 370px; min-width: 0; box-sizing: border-box;
     margin-top: 8px; padding: 6px; overflow: hidden; border: 1px solid var(--border);
     border-radius: 13px; background: var(--surface-2); color: var(--text); text-decoration: none;
 }
@@ -1487,4 +1493,111 @@ html { background: var(--bg); }
     .side-tab-label { font-size: 11px; }
     .admin-tabs button { padding: 6px 6px; font-size: 11.5px; }
     .urow .urow-actions .btn { padding: 0 7px; font-size: 11px; }
+}
+
+/* ---------- Compactação (mobile) e novos blocos do modal de grupo ---------- */
+.group-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.group-row .grow { flex: 1; min-width: 0; color: var(--muted); font-size: 12.5px; }
+.group-row .input { flex: 1; min-width: 0; }
+.group-head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.invite-box { gap: 6px; margin-bottom: 0; }
+.group-modal-foot .btns { display: flex; justify-content: flex-end; }
+.group-info-btns { display: flex; gap: 6px; justify-content: flex-end; }
+@media (max-width: 860px) {
+    .modal.group-settings { height: auto; max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+    .group-modal-head { padding: 10px 12px 6px; }
+    .group-modal-head h3 { font-size: 15px; }
+    .group-modal-head p { font-size: 11px; margin: 0; }
+    .group-settings .modal-tabs { padding: 4px 8px; gap: 2px; }
+    .group-settings .modal-tabs button { min-height: 30px; padding: 4px 11px; font-size: 12px; }
+    .group-modal-body { padding: 10px 12px; }
+    .group-modal-body .field { margin-bottom: 8px; }
+    .group-modal-body .field label { font-size: 11.5px; margin-bottom: 3px; }
+    .group-modal-body .input, .group-modal-body select.input { min-height: 36px; height: 36px; padding: 0 10px; font-size: 13px; }
+    .group-modal-body .hint { font-size: 10.5px; margin-top: 3px; }
+    .group-photo-row { margin: 0 0 10px; gap: 8px; flex-wrap: nowrap; }
+    .group-photo-row .btn, .group-row .btn { min-height: 30px; height: 30px; padding: 0 10px; font-size: 11.5px; }
+    .group-modal-foot { padding: 7px 12px calc(7px + env(safe-area-inset-bottom)); }
+    .group-modal-foot .btns .btn { min-height: 34px; height: 34px; padding: 0 16px; font-size: 12.5px; }
+    .group-upload-toggle { margin: 5px 0; padding: 8px 10px; font-size: 12.5px; }
+    .group-upload-warning { font-size: 11px; padding: 8px 10px; }
+    .group-modal .group-members { max-height: 34dvh; margin: 6px 0 8px; }
+    .group-modal .field { margin-bottom: 8px; }
+    .group-modal .btns .btn { min-height: 34px; height: 34px; font-size: 12px; }
+    .group-modal h3 { font-size: 15px; margin-bottom: 6px; }
+}
+@media (max-width: 860px) { .group-modal-body .field, .group-modal .field { display: grid; gap: 3px; margin-bottom: 8px; } .group-modal-body .field > label { margin: 0; } }
+
+/* ---------- Perfil editável direto na prévia ---------- */
+.profile-preview.editable { max-width: 100%; }
+.profile-preview.editable .pc-banner { position: relative; height: 64px; }
+.pc-banner-tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; }
+.chip-btn {
+    position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 10px;
+    border: 1px solid color-mix(in srgb, #fff 25%, transparent); border-radius: 999px; background: rgba(0, 0, 0, .45); color: #fff;
+    font: inherit; font-size: 11.5px; font-weight: 650; cursor: pointer; backdrop-filter: blur(4px);
+}
+.chip-btn svg { width: 13px; height: 13px; }
+.chip-btn input[type="color"] { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+.profile-preview.editable .pc-top { align-items: flex-end; margin-top: -30px; gap: 8px; }
+.profile-preview.editable .pc-top .avatar { --size: 60px; }
+.pc-avatar-btn { position: relative; flex: none; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; }
+.pc-cam { position: absolute; right: -2px; bottom: -2px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-ink, #fff); box-shadow: 0 0 0 3px var(--surface); }
+.pc-cam svg { width: 12px; height: 12px; }
+.pc-status-input { flex: 1; min-width: 0; height: 32px; margin-bottom: 2px; padding: 0 12px; border: 1px dashed var(--border); border-radius: 999px; background: var(--surface-2); color: var(--text); font: inherit; font-size: 13px; }
+.pc-status-input:focus, .pc-bio-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.profile-preview.editable .pc-body { padding: 0 12px 8px; }
+.profile-preview.editable .pc-name { margin-top: 6px; font-size: 17px; }
+.profile-preview.editable .pc-box { margin: 8px 0 2px; padding: 8px 10px; }
+.pc-count { float: right; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.pc-bio-input { display: block; width: 100%; box-sizing: border-box; min-height: 64px; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 13.5px; line-height: 1.4; resize: vertical; }
+.profile-preview.editable ~ .form-msg:empty { display: none; }
+.profile-preview.editable ~ #saveProfile { margin-top: 10px; width: 100%; }
+
+/* ---------- Compactação geral no celular (admin, perfil, configurações, login) ---------- */
+@media (max-width: 640px) {
+    .btn { height: 34px; padding: 0 12px; font-size: 13px; border-radius: 10px; gap: 6px; }
+    .btn.sm { height: 28px; padding: 0 9px; font-size: 12px; }
+    .btn.icon { width: 34px; padding: 0; }
+    .btn.icon.sm { width: 28px; }
+    .input { height: 38px; padding: 0 11px; font-size: 14px; border-radius: 10px; }
+    textarea.input { height: auto; min-height: 64px; padding: 8px 11px; }
+    .field { gap: 4px; margin-bottom: 10px; }
+    .field label { font-size: 12px; }
+    .hint { font-size: 11px; }
+
+    .page { padding: 12px 12px 40px; }
+    .page-head { gap: 8px; margin-bottom: 10px; }
+    .page-head h1 { font-size: 18px; }
+    .card { padding: 12px; border-radius: 14px; margin-bottom: 10px; }
+    .card h3 { margin-bottom: 8px; font-size: 14px; }
+    .kv { gap: 6px 10px; font-size: 13px; }
+    .profile-top { gap: 10px; }
+    .profile-top .avatar { --size: 56px; }
+
+    .tabs { margin-bottom: 10px; padding: 3px; gap: 2px; }
+    .tabs button, .admin-tabs button, .cfg-tabs button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
+    .admin-tabs button { gap: 4px; }
+
+    .stats { gap: 6px; margin-bottom: 10px; }
+    .stats .stat, .stat { padding: 8px 10px; border-radius: 11px; }
+    .stat b { font-size: 18px; }
+    .stat span { font-size: 11px; }
+    .urow { gap: 8px; padding: 8px 2px; }
+    .urow .meta { min-width: 0; }
+    .urow .urow-actions .btn { min-height: 30px; height: 30px; padding: 0 8px; font-size: 11px; }
+    .urow .urow-actions .btn.icon { flex: 0 0 30px; width: 30px; }
+
+    .modal { padding: 14px; border-radius: 14px; }
+    .modal h3 { font-size: 16px; margin-bottom: 4px; }
+    .modal p { margin-bottom: 10px; font-size: 13px; }
+    .modal .btns { gap: 6px; }
+    .modal.settings-modal .btns, .modal.ms-modal .btns { margin-top: 10px !important; }
+    .sec-title { font-size: 10.5px; margin: 8px 4px 4px; }
+
+    .auth { padding: 14px; }
+    .auth-card { padding: 18px 16px; border-radius: 16px; }
+    .auth h2 { font-size: 19px; }
+    .auth .sub { margin-bottom: 14px; font-size: 13px; }
+    .auth .row { margin-top: 12px; font-size: 13px; }
 }

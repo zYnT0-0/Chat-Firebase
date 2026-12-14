@@ -68,3 +68,13 @@ Arquivos: `index.html` (login), `register.html`, `chat.html`, `profile.html`, `a
 - **Ctrl+K** busca nas mensagens já carregadas da conversa aberta (ignora acentos); "Carregar anteriores" traz mais histórico.
 - **Menu > Configurações** (ou Ctrl+/) lista os atalhos de teclado e leva às notificações. Nada de dicas de atalho na tela do chat.
 - Publique de novo o `database_rules.json` (novos nós `config` e `globalLast`, `settings/UID/mutes`, e a regra de `messages` atualizada).
+
+## Ajustes de layout mobile e anexos (v12)
+- Corrigido o cartão de arquivo/YouTube que vazava da bolha no celular; o nome do arquivo não aparece mais duplicado.
+- Cartão do YouTube mostra o título do vídeo (via oEmbed público, sem chave).
+- Imagens anexadas ganham prévia **opcional**: botão "Ver imagem" ou "Sempre ver de @usuário" (guardado no navegador). Suas próprias imagens aparecem direto.
+- Arquivos podem ser encaminhados para DMs e para canais de mídia de qualquer grupo (nunca para o chat global). **Publique de novo o `database.rules.json`**: foi adicionado `privateMessages/ROOM/attachments` e o campo `attachment` nas mensagens privadas.
+- Compactação geral no celular: botões, campos, abas, cartões, painel admin, perfil, configurações e login.
+- Configurações do grupo: abas Geral, Membros e Arquivos. Convite e Canais foram para dentro de Geral.
+- Perfil: edição direto na prévia (foto, cor do banner, status e bio).
+- Cada categoria da lateral tem um ícone próprio no lugar da seta.

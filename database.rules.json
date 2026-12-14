@@ -211,6 +211,30 @@
             },
             "audioData": {
               ".validate": "newData.isString() && newData.val().beginsWith('data:audio/') && newData.val().length <= 225000 && root.child('users/' + auth.uid + '/restrictions/voice').val() !== true"
+            },
+            "attachment": {
+              ".validate": "newData.hasChildren(['id', 'name', 'mime', 'ext', 'size', 'uploadedBy']) && root.child('config/uploads/enabled').val() !== false && root.child('users/' + auth.uid + '/restrictions/uploads').val() !== true && newData.child('mime').isString() && newData.child('mime').val().length <= 100 && newData.child('mime').val().matches(/^[a-z0-9][a-z0-9.+-]*\\/[a-z0-9][a-z0-9.+-]*$/) && newData.child('size').isNumber() && newData.child('size').val() > 0 && newData.child('size').val() <= 7340032 && (!root.child('config/uploads/maxBytes').exists() || newData.child('size').val() <= root.child('config/uploads/maxBytes').val())",
+              "id": {
+                ".validate": "newData.isString() && newData.val().length <= 120"
+              },
+              "name": {
+                ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 100 && (root.child('config/uploads/allowExecutables').val() === true || !newData.val().matches(/.*\\.([eE][xX][eE]|[mM][sS][iI]|[bB][aA][tT]|[cC][mM][dD]|[cC][oO][mM]|[sS][cC][rR]|[pP][iI][fF]|[pP][sS]1|[vV][bB][sS]|[vV][bB][eE]|[wW][sS][fF]|[wW][sS][hH]|[jJ][aA][rR]|[aA][pP][kK]|[dD][mM][gG]|[aA][pP][pP]|[dD][eE][bB]|[rR][pP][mM]|[bB][aA][sS][hH]|[sS][hH]|[lL][nN][kK]|[rR][eE][gG])[ .]*$/))"
+              },
+              "mime": {
+                ".validate": "newData.isString() && newData.val().length <= 100 && newData.val().matches(/^[a-z0-9][a-z0-9.+-]*\\/[a-z0-9][a-z0-9.+-]*$/)"
+              },
+              "ext": {
+                ".validate": "newData.isString() && newData.val().length <= 12 && (root.child('config/uploads/allowExecutables').val() === true || !newData.val().matches(/^([eE][xX][eE]|[mM][sS][iI]|[bB][aA][tT]|[cC][mM][dD]|[cC][oO][mM]|[sS][cC][rR]|[pP][iI][fF]|[pP][sS]1|[vV][bB][sS]|[vV][bB][eE]|[wW][sS][fF]|[wW][sS][hH]|[jJ][aA][rR]|[aA][pP][kK]|[dD][mM][gG]|[aA][pP][pP]|[dD][eE][bB]|[rR][pP][mM]|[bB][aA][sS][hH]|[sS][hH]|[lL][nN][kK]|[rR][eE][gG])$/))"
+              },
+              "size": {
+                ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 7340032"
+              },
+              "uploadedBy": {
+                ".validate": "newData.isString() && newData.val() === auth.uid"
+              },
+              "$other": {
+                ".validate": false
+              }
             }
           }
         },
@@ -224,6 +248,36 @@
           "$uid": {
             ".write": "auth != null && auth.uid === $uid && ($room.beginsWith(auth.uid + '_') || $room.endsWith('_' + auth.uid))",
             ".validate": "newData.val() === now"
+          }
+        },
+        "attachments": {
+          "$attachmentId": {
+            ".write": "auth != null && ($room.beginsWith(auth.uid + '_') || $room.endsWith('_' + auth.uid)) && root.child('users/' + auth.uid + '/isBanned').val() !== true && root.child('users/' + auth.uid + '/isBlocked').val() !== true && (!root.child('users/' + auth.uid + '/mutedUntil').exists() || root.child('users/' + auth.uid + '/mutedUntil').val() < now) && root.child('users/' + auth.uid + '/friends/' + $room.replace(auth.uid, '').replace('_', '')).val() === true && !root.child('blocks/' + $room.replace(auth.uid, '').replace('_', '') + '/' + auth.uid).exists() && ((!data.exists() && root.child('users/' + auth.uid + '/restrictions/dms').val() !== true && root.child('users/' + $room.replace(auth.uid, '').replace('_', '') + '/hidden').val() !== true) || (!newData.exists() && data.child('uploadedBy').val() === auth.uid))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['name', 'mime', 'ext', 'size', 'data', 'uploadedBy', 'uploadedAt']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 100 && newData.child('mime').isString() && newData.child('mime').val().length <= 100 && newData.child('mime').val().matches(/^[a-z0-9][a-z0-9.+-]*\\/[a-z0-9][a-z0-9.+-]*$/) && (root.child('config/uploads/allowExecutables').val() === true || !newData.child('ext').val().matches(/^([eE][xX][eE]|[mM][sS][iI]|[bB][aA][tT]|[cC][mM][dD]|[cC][oO][mM]|[sS][cC][rR]|[pP][iI][fF]|[pP][sS]1|[vV][bB][sS]|[vV][bB][eE]|[wW][sS][fF]|[wW][sS][hH]|[jJ][aA][rR]|[aA][pP][kK]|[dD][mM][gG]|[aA][pP][pP]|[dD][eE][bB]|[rR][pP][mM]|[bB][aA][sS][hH]|[sS][hH]|[lL][nN][kK]|[rR][eE][gG])$/)) && newData.child('size').isNumber() && newData.child('size').val() > 0 && newData.child('size').val() <= 7340032 && (!root.child('config/uploads/maxBytes').exists() || newData.child('size').val() <= root.child('config/uploads/maxBytes').val()) && root.child('config/uploads/enabled').val() !== false && root.child('users/' + auth.uid + '/restrictions/uploads').val() !== true && newData.child('data').isString() && newData.child('data').val().length <= 9900000 && newData.child('data').val().beginsWith('data:') && newData.child('uploadedBy').val() === auth.uid && newData.child('uploadedAt').val() === now)",
+            "name": {
+              ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 100 && (root.child('config/uploads/allowExecutables').val() === true || !newData.val().matches(/.*\\.([eE][xX][eE]|[mM][sS][iI]|[bB][aA][tT]|[cC][mM][dD]|[cC][oO][mM]|[sS][cC][rR]|[pP][iI][fF]|[pP][sS]1|[vV][bB][sS]|[vV][bB][eE]|[wW][sS][fF]|[wW][sS][hH]|[jJ][aA][rR]|[aA][pP][kK]|[dD][mM][gG]|[aA][pP][pP]|[dD][eE][bB]|[rR][pP][mM]|[bB][aA][sS][hH]|[sS][hH]|[lL][nN][kK]|[rR][eE][gG])[ .]*$/))"
+            },
+            "mime": {
+              ".validate": "newData.isString() && newData.val().length <= 100 && newData.val().matches(/^[a-z0-9][a-z0-9.+-]*\\/[a-z0-9][a-z0-9.+-]*$/)"
+            },
+            "ext": {
+              ".validate": "newData.isString() && newData.val().length <= 12 && (root.child('config/uploads/allowExecutables').val() === true || !newData.val().matches(/^([eE][xX][eE]|[mM][sS][iI]|[bB][aA][tT]|[cC][mM][dD]|[cC][oO][mM]|[sS][cC][rR]|[pP][iI][fF]|[pP][sS]1|[vV][bB][sS]|[vV][bB][eE]|[wW][sS][fF]|[wW][sS][hH]|[jJ][aA][rR]|[aA][pP][kK]|[dD][mM][gG]|[aA][pP][pP]|[dD][eE][bB]|[rR][pP][mM]|[bB][aA][sS][hH]|[sS][hH]|[lL][nN][kK]|[rR][eE][gG])$/))"
+            },
+            "size": {
+              ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 7340032"
+            },
+            "data": {
+              ".validate": "newData.isString() && newData.val().length <= 9900000"
+            },
+            "uploadedBy": {
+              ".validate": "newData.isString()"
+            },
+            "uploadedAt": {
+              ".validate": "newData.isNumber()"
+            },
+            "$other": {
+              ".validate": false
+            }
           }
         }
       }

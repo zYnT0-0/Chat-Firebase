@@ -722,7 +722,7 @@ function renderSideGroupDetail(out, group) {
     const collapseKey = `${group.id}:${categoryId}`;
     const collapsed = !!S.collapsedCategories[collapseKey];
     out.push(h("button", { class: "channel-category-btn" + (collapsed ? " collapsed" : ""), type: "button", "aria-expanded": String(!collapsed), onclick: () => { S.collapsedCategories[collapseKey] = !collapsed; renderSide(); } },
-      iconEl("down"), h("span", null, categoryName || "CANAIS")));
+      iconEl(categoryIcon(categoryName)), h("span", null, categoryName || "CANAIS"), collapsed ? h("small", { class: "cat-count" }, String(inCategory.length)) : null));
     if (collapsed) continue;
     for (const channel of inCategory) {
       const key = `g:${group.id}:${channel.id}`;
@@ -849,6 +849,17 @@ async function ensureGroupChannelDefaults(groupId) {
 const channelKeyFromName = (name) => String(name || "canal").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
   .toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 22) || "canal";
 
+function categoryIcon(name) {
+  const n = String(name || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (/info|aviso|regra|sobre|novidade/.test(n)) return "info";
+  if (/estud|curso|aula|escola|livro|leitura/.test(n)) return "book";
+  if (/midia|arquivo|foto|imag|video|anexo|link/.test(n)) return "image";
+  if (/bate|papo|conversa|chat|geral|social/.test(n)) return "chat";
+  if (/jog|game|diversao|fun/.test(n)) return "bolt";
+  const pool = ["star", "folder", "bolt", "pin", "hash"];
+  let sum = 0; for (const ch of n) sum += ch.charCodeAt(0);
+  return pool[sum % pool.length];
+}
 function openChannelManager(groupId) {
   const initialGroup = S.groups[groupId];
   if (!initialGroup || !isGroupAdmin(groupId)) return toast("Somente administradores podem gerenciar canais.", "err");
@@ -1003,7 +1014,7 @@ function openGroupSettings(groupId) {
   slowSelect.value = String(Number(group.settings && group.settings.slowMode) || 0);
   const message = h("div", { class: "form-msg", role: "alert" });
   const inviteBox = h("div", { class: "invite-box" });
-  const channelSummary = h("div", { class: "group-channel-summary" });
+  const channelSummary = h("div", { class: "group-row" });
   const cfgMax = Number(S.uploadsCfg && S.uploadsCfg.maxBytes) || UPLOAD_TIERS[1].bytes;
   const up = (group.settings && group.settings.uploads) || {};
   let upMaxBytes = Math.min(Number(up.maxBytes) || cfgMax, cfgMax);
@@ -1020,7 +1031,7 @@ function openGroupSettings(groupId) {
   const tabBar = h("div", { class: "tabs modal-tabs", role: "tablist", "aria-label": "Seções das configurações do grupo" });
   const body = h("div", { class: "group-modal-body" });
   const panels = {};
-  const tabDefs = [["geral", "Geral"], ["canais", "Canais"], ["convite", "Convite"], ["membros", "Membros"], ["arquivos", "Arquivos"]];
+  const tabDefs = [["geral", "Geral"], ["membros", "Membros"], ["arquivos", "Arquivos"]];
   function showTab(key) {
     [...tabBar.querySelectorAll("button")].forEach((b) => {
       const on = b.dataset.groupTab === key;
@@ -1028,7 +1039,7 @@ function openGroupSettings(groupId) {
       b.setAttribute("aria-selected", String(on));
     });
     for (const [k, panel] of Object.entries(panels)) panel.hidden = k !== key;
-    if (key === "canais") drawChannelSummary();
+    if (key === "geral") drawChannelSummary();
   }
   for (const [key, label] of tabDefs) {
     tabBar.append(h("button", { type: "button", role: "tab", "data-group-tab": key, class: key === "geral" ? "on" : "", "aria-selected": String(key === "geral"), onclick: () => showTab(key) }, label));
@@ -1039,14 +1050,10 @@ function openGroupSettings(groupId) {
       h("button", { class: "btn sm", type: "button", onclick: () => fileInput.click() }, "Alterar imagem"),
       h("button", { class: "btn sm ghost", type: "button", onclick: () => { photo = null; photoPreview.replaceChildren(h("span", null, (group.name || "G")[0])); photoPreview.style.background = "var(--own)"; } }, "Remover"), fileInput),
     h("div", { class: "field" }, h("label", null, "Nome do grupo"), nameInput),
-    h("div", { class: "field" }, h("label", null, "Modo lento (tempo mínimo entre mensagens de cada membro)"), slowSelect,
-      h("span", { class: "hint" }, "Administradores não são limitados.")));
-  panels.canais = h("div", { class: "group-panel", "data-group-panel": "canais", hidden: true },
-    h("p", { class: "hint" }, "Os canais aparecem dentro da aba Grupos, com o nome e a imagem deste grupo."),
-    channelSummary,
-    h("button", { class: "btn primary", type: "button", onclick: () => openChannelManager(groupId) }, iconEl("hash"), " Gerenciar canais e categorias"));
-  panels.convite = h("div", { class: "group-panel", "data-group-panel": "convite", hidden: true },
-    h("p", { class: "hint" }, "Quem tiver o link entra no grupo. Você pode definir uma validade."), inviteBox);
+    h("div", { class: "field" }, h("label", null, "Modo lento"), slowSelect,
+      h("span", { class: "hint" }, "Tempo mínimo entre mensagens de cada membro. Administradores não são limitados.")),
+    h("div", { class: "field" }, h("label", null, "Canais"), channelSummary),
+    h("div", { class: "field" }, h("label", null, "Link de convite"), inviteBox));
   panels.membros = h("div", { class: "group-panel", "data-group-panel": "membros", hidden: true },
     h("div", { class: "sec-title" }, "Membros e administradores"), membersBox,
     h("div", { class: "field" }, h("label", null, "Adicionar um amigo"), h("div", { class: "group-add-row" }, addSelect,
@@ -1058,28 +1065,26 @@ function openGroupSettings(groupId) {
       h("span", { class: "hint" }, `Limite global do app: ${formatBytes(cfgMax)}.`)),
     h("label", { class: "group-upload-toggle" }, upAdminOnly, h("span", null, "Somente administradores podem enviar arquivos")),
     h("div", { class: "group-upload-warning" }, iconEl("alert"), h("span", null, "Executáveis e instaladores são bloqueados pelo app por padrão. O Firebase não verifica vírus: baixe apenas arquivos de pessoas que você conhece.")));
-  body.append(panels.geral, panels.canais, panels.convite, panels.membros, panels.arquivos);
+  body.append(panels.geral, panels.membros, panels.arquivos);
 
   const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } },
     h("div", { class: "modal group-modal group-settings", role: "dialog", "aria-modal": "true", "aria-label": "Configurações do grupo" },
       h("div", { class: "group-modal-head" },
         h("div", null, h("h3", null, "Configurações do grupo"), h("p", null, group.name || "Grupo")),
-        h("button", { class: "btn icon ghost", type: "button", "aria-label": "Fechar", onclick: close }, iconEl("x"))),
+        h("div", { class: "group-head-actions" },
+          h("button", { class: "btn sm ghost", type: "button", onclick: () => openGroupLog(groupId) }, "Histórico"),
+          h("button", { class: "btn icon sm ghost", type: "button", "aria-label": "Fechar", onclick: close }, iconEl("x")))),
       tabBar,
       body,
       h("div", { class: "group-modal-foot" }, message,
-        h("div", { class: "btns" },
-          h("button", { class: "btn", type: "button", onclick: () => openGroupLog(groupId) }, "Histórico"),
-          h("button", { class: "btn", type: "button", onclick: close }, "Fechar"),
-          save))));
+        h("div", { class: "btns" }, save))));
 
   function drawChannelSummary() {
     const channels = groupChannels(group);
     const categories = groupCategories(group);
     channelSummary.replaceChildren(
-      h("div", { class: "group-channel-stat" }, h("b", null, String(categories.length)), h("span", null, categories.length === 1 ? "categoria" : "categorias")),
-      h("div", { class: "group-channel-stat" }, h("b", null, String(channels.length)), h("span", null, channels.length === 1 ? "canal" : "canais")),
-      h("div", { class: "hint" }, channels.map((c) => `# ${c.name}`).slice(0, 8).join(" · ") || "Nenhum canal criado ainda."));
+      h("span", { class: "grow" }, `${channels.length} ${channels.length === 1 ? "canal" : "canais"} · ${categories.length} ${categories.length === 1 ? "categoria" : "categorias"}`),
+      h("button", { class: "btn sm", type: "button", onclick: () => openChannelManager(groupId) }, iconEl("hash"), " Gerenciar"));
   }
 
   function refreshAddSelect() {
@@ -1193,14 +1198,14 @@ function openGroupSettings(groupId) {
   }
   function drawInvite() {
     const code = group.inviteCode;
-    if (!code) { inviteBox.replaceChildren(h("div", { class: "hint" }, "Quem tiver o link entra no grupo."), expSelect,
-      h("button", { class: "btn sm primary", type: "button", onclick: () => changeInvite(true) }, "Criar link de convite")); return; }
+    if (!code) { inviteBox.replaceChildren(h("div", { class: "group-row" }, expSelect,
+      h("button", { class: "btn sm primary", type: "button", onclick: () => changeInvite(true) }, "Criar link"))); return; }
     const link = h("input", { class: "input", readonly: true, value: linkFor(code) });
     link.addEventListener("focus", () => link.select());
-    inviteBox.replaceChildren(link, h("div", { class: "btns", style: "justify-content:flex-start;margin-top:8px" },
-      h("button", { class: "btn sm primary", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(link.value); toast("Link copiado.", "ok"); } catch (e) { link.select(); } } }, "Copiar link"),
-      h("button", { class: "btn sm", type: "button", onclick: () => changeInvite(true) }, "Gerar novo"),
-      h("button", { class: "btn sm danger", type: "button", onclick: () => changeInvite(false) }, "Desativar")), expSelect);
+    inviteBox.replaceChildren(link, h("div", { class: "group-row" }, expSelect,
+      h("button", { class: "btn sm primary", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(link.value); toast("Link copiado.", "ok"); } catch (e) { link.select(); } } }, "Copiar"),
+      h("button", { class: "btn sm", type: "button", onclick: () => changeInvite(true) }, "Novo"),
+      h("button", { class: "btn sm danger", type: "button", onclick: () => changeInvite(false) }, "Desativar")));
   }
   drawInvite();
   refreshAddSelect(); drawMembers(); drawChannelSummary(); showTab("geral"); document.body.append(overlay);
@@ -1246,10 +1251,10 @@ function openGroupInfo(groupId) {
       h("div", { class: "sec-title" }, `Membros (${ids.length})`), h("div", { class: "group-members" }, rows),
       isOwner && others.length ? h("div", { class: "field" }, h("label", null, "Passar a posse do grupo para"), h("div", { class: "group-add-row" }, sel, h("button", { class: "btn sm", type: "button", onclick: transfer }, "Passar posse"))) : null,
       msg,
-      h("div", { class: "btns" },
-        isGroupAdmin(groupId) ? h("button", { class: "btn", type: "button", onclick: () => { close(); openGroupSettings(groupId); } }, "Configurações") : null,
-        h("button", { class: "btn danger", type: "button", onclick: leave }, "Sair do grupo"),
-        h("button", { class: "btn", type: "button", onclick: close }, "Fechar"))));
+      h("div", { class: "btns group-info-btns" },
+        isGroupAdmin(groupId) ? h("button", { class: "btn sm", type: "button", onclick: () => { close(); openGroupSettings(groupId); } }, "Configurações") : null,
+        h("button", { class: "btn sm danger", type: "button", onclick: leave }, "Sair"),
+        h("button", { class: "btn sm", type: "button", onclick: close }, "Fechar"))));
   document.addEventListener("keydown", onKey, true);
   document.body.append(ov);
 }
@@ -1560,8 +1565,17 @@ function findYouTubeVideo(text) {
   }
   return null;
 }
+const ytTitles = new Map();
 function youtubeCard(text, video = findYouTubeVideo(text)) {
   if (!video) return null;
+  const titleEl = h("b", null, ytTitles.get(video.id) || "Vídeo do YouTube");
+  if (!ytTitles.has(video.id)) {
+    ytTitles.set(video.id, "");
+    fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(video.url)}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((d) => { const t = String((d && d.title) || "").trim(); if (t) { ytTitles.set(video.id, t); document.querySelectorAll(`[data-yt="${video.id}"] b`).forEach((el) => { el.textContent = t; }); } })
+      .catch(() => { ytTitles.delete(video.id); });
+  }
   const image = h("img", { src: `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`, alt: "Miniatura do vídeo do YouTube", loading: "lazy", decoding: "async", width: "320", height: "180", referrerpolicy: "no-referrer" });
   const thumb = h("div", { class: "youtube-thumb" },
     h("span", { class: "youtube-skeleton", "aria-hidden": "true" }),
@@ -1574,11 +1588,11 @@ function youtubeCard(text, video = findYouTubeVideo(text)) {
     thumb.classList.add("no-thumb");
     image.remove();
   });
-  return h("a", { class: "youtube-card", href: video.url, target: "_blank", rel: "noopener noreferrer nofollow", "aria-label": "Abrir vídeo no YouTube" },
+  return h("a", { class: "youtube-card", "data-yt": video.id, href: video.url, target: "_blank", rel: "noopener noreferrer nofollow", "aria-label": "Abrir vídeo no YouTube" },
     thumb,
     h("div", { class: "youtube-card-meta" },
       h("span", { class: "youtube-brand" }, "YouTube"),
-      h("b", null, "Vídeo do YouTube"),
+      titleEl,
       h("span", { class: "youtube-cta" }, "Assistir", iconEl("external"))));
 }
 function formatBytes(bytes) {
@@ -1586,13 +1600,19 @@ function formatBytes(bytes) {
   const num = (v, d) => v.toFixed(d).replace(".", ",");
   return n < 1024 ? `${num(n, 0)} B` : n < 1024 * 1024 ? `${num(n / 1024, 0)} KB` : `${num(n / 1024 / 1024, 1)} MB`;
 }
+async function fetchAttachmentFile(message, room = S.room) {
+  const meta = message.attachment;
+  const path = room.type === "dm" ? `privateMessages/${room.id}/attachments/${meta.id}` : `groupAttachments/${room.id}/${channelIdOf(room)}/${meta.id}`;
+  const snap = await get(ref(db, path));
+  const file = snap.val();
+  if (!file || typeof file.data !== "string") throw new Error("Arquivo não encontrado ou sem permissão de acesso.");
+  return file;
+}
 async function downloadGroupAttachment(message) {
-  if (S.room.type !== "group" || !message.attachment || !message.attachment.id) return;
+  if (!["group", "dm"].includes(S.room.type) || !message.attachment || !message.attachment.id) return;
   const meta = message.attachment;
   try {
-    const snap = await get(ref(db, `groupAttachments/${S.room.id}/${channelIdOf(S.room)}/${meta.id}`));
-    const file = snap.val();
-    if (!file || typeof file.data !== "string") throw new Error("Arquivo não encontrado ou sem permissão de acesso.");
+    const file = await fetchAttachmentFile(message);
     const [header, payload] = file.data.split(",", 2);
     const mime = (header.match(/^data:([^;]+)/) || [])[1] || meta.mime || "application/octet-stream";
     const binary = atob(payload || "");
@@ -1603,16 +1623,54 @@ async function downloadGroupAttachment(message) {
     setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
   } catch (e) { console.error("Falha ao baixar anexo:", e); toast(e.message || "Não foi possível baixar o arquivo.", "err"); }
 }
+
+// Prévia de imagens: só aparece depois que o usuário aceita (por mensagem ou "sempre" para aquele remetente)
+const IMG_PREVIEW_RE = /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i;
+const IMG_PREVIEW_MAX = 3 * 1024 * 1024;
+const IMG_TRUST_KEY = "chat_img_trusted";
+const imgCache = new Map();
+function trustedImgSenders() { try { return JSON.parse(localStorage.getItem(IMG_TRUST_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function setImgTrust(uid, on) {
+  try { const o = trustedImgSenders(); if (on) o[uid] = true; else delete o[uid]; localStorage.setItem(IMG_TRUST_KEY, JSON.stringify(o)); } catch (e) { /* ignora */ }
+}
+function attachmentPreview(message) {
+  const meta = message.attachment;
+  if (!meta || !IMG_PREVIEW_RE.test(meta.mime || "") || (Number(meta.size) || 0) > IMG_PREVIEW_MAX) return null;
+  const sender = meta.uploadedBy || message.userId;
+  const box = h("div", { class: "attachment-preview" });
+  const show = async (remember) => {
+    box.replaceChildren(h("span", { class: "attachment-preview-note" }, "Carregando imagem..."));
+    try {
+      let url = imgCache.get(meta.id);
+      if (!url) {
+        const file = await fetchAttachmentFile(message);
+        if (!/^data:image\/(png|jpe?g|gif|webp|avif|bmp);/i.test(file.data)) throw new Error("Formato de imagem não suportado.");
+        url = file.data; imgCache.set(meta.id, url);
+      }
+      if (remember) setImgTrust(sender, true);
+      const img = h("img", { src: url, alt: meta.name || "Imagem enviada", loading: "lazy", decoding: "async" });
+      box.replaceChildren(img);
+      img.addEventListener("click", () => { const w = window.open(); if (w) { w.opener = null; w.document.write(`<title>${(meta.name || "Imagem").replace(/[<>&]/g, "")}</title><body style="margin:0;background:#111;display:grid;place-items:center;min-height:100vh"><img src="${url}" style="max-width:100%;max-height:100vh">`); w.document.close(); } });
+    } catch (e) { box.replaceChildren(h("span", { class: "attachment-preview-note" }, e.message || "Não foi possível mostrar a imagem.")); }
+  };
+  if (sender === S.uid || trustedImgSenders()[sender]) { show(false); return box; }
+  const who = S.names[sender] || message.username || "este usuário";
+  box.append(h("button", { class: "btn sm", type: "button", onclick: () => show(false) }, iconEl("eye"), " Ver imagem"),
+    h("button", { class: "btn sm ghost", type: "button", onclick: () => show(true) }, `Sempre ver de @${who}`));
+  return box;
+}
 function attachmentCard(message) {
   const meta = message.attachment;
   if (!meta) return null;
   const ext = meta.ext || extensionOf(meta.name);
   const kind = fileKindLabel(ext, meta.mime);
   const typeLabel = ext ? ext.toUpperCase() : "Arquivo";
-  return h("div", { class: "attachment-card" },
-    h("div", { class: "attachment-icon" }, kind),
-    h("div", { class: "attachment-meta" }, h("b", null, meta.name || "Arquivo"), h("small", null, `${typeLabel} · ${formatBytes(meta.size)}`)),
-    h("button", { class: "btn sm", type: "button", onclick: () => downloadGroupAttachment(message) }, iconEl("download"), " Baixar"));
+  return h("div", { class: "attachment-wrap" },
+    h("div", { class: "attachment-card" },
+      h("div", { class: "attachment-icon" }, kind),
+      h("div", { class: "attachment-meta" }, h("b", null, meta.name || "Arquivo"), h("small", null, `${typeLabel} · ${formatBytes(meta.size)}`)),
+      h("button", { class: "btn sm", type: "button", onclick: () => downloadGroupAttachment(message) }, iconEl("download"), " Baixar")),
+    attachmentPreview(message));
 }
 
 function msgEl(m, grouped) {
@@ -1647,15 +1705,15 @@ function msgEl(m, grouped) {
     const yt = findYouTubeVideo(m.text);
     const ytOnly = !!(yt && !String(m.text || "").replace(yt.raw, "").trim());
     const md = h("div", { class: "md" });
-    md.innerHTML = renderMarkdown(maskWords(ytOnly ? "" : m.text));
+    md.innerHTML = renderMarkdown(maskWords(ytOnly || m.attachment ? "" : m.text));
     decorateMentions(md);
-    body = h("div", null, ytOnly ? null : md, youtubeCard(m.text, yt), attachmentCard(m), m.editedAt ? h("span", { class: "edited" }, "(editado)") : null);
+    body = h("div", null, ytOnly || m.attachment ? null : md, youtubeCard(m.text, yt), attachmentCard(m), m.editedAt ? h("span", { class: "edited" }, "(editado)") : null);
   }
 
   const tools = S.editing !== m.id ? h("div", { class: "tools" },
     !S.muted ? h("button", { class: "btn icon sm ghost", title: "Reagir", "aria-label": "Adicionar reação", onclick: (e) => { e.stopPropagation(); toggleReactionPicker(m, e.currentTarget); } }, iconEl("smile")) : null,
     !S.muted ? h("button", { class: "btn icon sm ghost", title: "Responder", "aria-label": "Responder", onclick: () => startReply(m) }, "↩") : null,
-    !S.muted && !m.attachment ? h("button", { class: "btn icon sm ghost", title: "Encaminhar", "aria-label": "Encaminhar mensagem", onclick: () => openForwardDialog(m) }, iconEl("forward")) : null,
+    !S.muted ? h("button", { class: "btn icon sm ghost", title: "Encaminhar", "aria-label": "Encaminhar mensagem", onclick: () => openForwardDialog(m) }, iconEl("forward")) : null,
     own && !m.audioData && !m.poll ? h("button", { class: "btn icon sm ghost", title: "Editar", "aria-label": "Editar", onclick: () => { S.editing = m.id; renderMessages(); } }, iconEl("edit")) : null,
     canPin() ? h("button", { class: "btn icon sm ghost", title: S.pins && S.pins[m.id] ? "Desafixar" : "Fixar", "aria-label": "Fixar", onclick: () => (S.pins && S.pins[m.id] ? unpin(m.id) : pinMsg(m)) }, iconEl("pin")) : null,
     !own ? h("button", { class: "btn icon sm ghost", title: "Denunciar", "aria-label": "Denunciar", onclick: () => openReport(m) }, iconEl("flag")) : null,
@@ -1810,6 +1868,8 @@ async function deleteMsg(m) {
         addLog(upd, S.room.id, "delete_message", { target: m.userId, targetName: m.username || S.names[m.userId] || "?", detail: snippet(m.text).slice(0, 60) });
       }
       await update(ref(db), upd);
+    } else if (S.room.type === "dm" && m.attachment && m.attachment.id) {
+      await update(ref(db), { [`${msgBase()}/${m.id}`]: null, [`privateMessages/${S.room.id}/attachments/${m.attachment.id}`]: null });
     } else await remove(ref(db, `${msgBase()}/${m.id}`));
     if (S.pins && S.pins[m.id] && canPin()) unpin(m.id, true);
   } catch (e) { console.error(e); toast(errText(e), "err"); }
@@ -1849,7 +1909,20 @@ async function forwardMessageTo(message, target) {
     if (S.restr.groups) throw new Error("Um administrador bloqueou seu envio em grupos.");
     const channel = groupChannel(target.id, target.channelId || "general");
     if (channel.readOnly && !isGroupAdmin(target.id)) throw new Error("Esse canal permite mensagens somente de administradores.");
-    if (message.attachment) throw new Error("Anexos não podem ser encaminhados nesta versão. Baixe e envie o arquivo novamente no canal de destino.");
+    if (message.attachment) {
+      if (channel.type !== "media") throw new Error("Em grupos, arquivos só podem ser encaminhados para canais de mídia.");
+      const policy = uploadPolicy(target.id);
+      if (!policy.allowed) throw new Error(policy.reason);
+      if ((Number(message.attachment.size) || 0) > policy.maxBytes) throw new Error(`O limite do canal de destino é ${formatBytes(policy.maxBytes)} por arquivo.`);
+      if (!policy.allowExecutables && DANGEROUS_EXT.has(String(message.attachment.ext || "").toLowerCase())) throw new Error("Arquivos executáveis estão bloqueados no destino.");
+    }
+  } else if (message.attachment && target.type === "global") {
+    throw new Error("Arquivos não podem ser encaminhados para o chat global.");
+  } else if (message.attachment) {
+    const policy = uploadPolicy("");
+    if (!policy.allowed) throw new Error(policy.reason);
+    if ((Number(message.attachment.size) || 0) > policy.maxBytes) throw new Error(`O limite de envio é ${formatBytes(policy.maxBytes)} por arquivo.`);
+    if (!policy.allowExecutables && DANGEROUS_EXT.has(String(message.attachment.ext || "").toLowerCase())) throw new Error("Arquivos executáveis estão bloqueados.");
   }
   if (target.type === "global" && !S.isAdmin) {
     const cfgSnap = await get(ref(db, "config/global"));
@@ -1857,7 +1930,7 @@ async function forwardMessageTo(message, target) {
     if (cfg.locked) throw new Error("O chat global está fechado para mensagens.");
   }
 
-  const text = forwardedTextFor(message);
+  const text = message.attachment ? `📎 ${String(message.attachment.name || "arquivo").slice(0, 100)}` : forwardedTextFor(message);
   if (!text) throw new Error("Esta mensagem não possui conteúdo para encaminhar.");
   const blocked = blockedText(text);
   if (blocked) throw new Error(blocked);
@@ -1882,6 +1955,15 @@ async function forwardMessageTo(message, target) {
     data.audioData = message.audioData;
     data.audioDuration = Number(message.audioDuration) || 1;
   }
+  let attachmentWrites = {};
+  if (message.attachment) {
+    const srcFile = await fetchAttachmentFile(message);
+    const destPath = target.type === "dm" ? `privateMessages/${target.id}/attachments` : `groupAttachments/${target.id}/${target.channelId || "general"}`;
+    const newId = push(ref(db, destPath)).key;
+    const a = message.attachment;
+    data.attachment = { id: newId, name: a.name, mime: a.mime, ext: a.ext, size: a.size, uploadedBy: S.uid };
+    attachmentWrites[`${destPath}/${newId}`] = { name: srcFile.name, mime: srcFile.mime, ext: srcFile.ext, size: srcFile.size, data: srcFile.data, uploadedBy: S.uid, uploadedAt: serverTimestamp() };
+  }
 
   const base = target.type === "global" ? "messages" : target.type === "group" ? msgBase(target) : `privateMessages/${target.id}/messages`;
   const id = push(ref(db, base)).key;
@@ -1894,7 +1976,7 @@ async function forwardMessageTo(message, target) {
       const wait = slow * 1000 - (Date.now() + S.offset - last);
       if (wait > 0) throw new Error(`Modo lento ativo nesse grupo. Aguarde ${Math.ceil(wait / 1000)}s.`);
     }
-    await update(ref(db), { [`${base}/${id}`]: data, [`groupLast/${target.id}/${S.uid}`]: serverTimestamp() });
+    await update(ref(db), { [`${base}/${id}`]: data, [`groupLast/${target.id}/${S.uid}`]: serverTimestamp(), ...attachmentWrites });
   } else if (target.type === "global") {
     if (!S.isAdmin) {
       const [cfgSnap, lastSnap] = await Promise.all([get(ref(db, "config/global")), get(ref(db, `globalLast/${S.uid}`))]);
@@ -1905,17 +1987,17 @@ async function forwardMessageTo(message, target) {
     }
     await update(ref(db), { [`${base}/${id}`]: data, [`globalLast/${S.uid}`]: serverTimestamp() });
   } else {
-    await set(ref(db, `${base}/${id}`), data);
+    await update(ref(db), { [`${base}/${id}`]: data, ...attachmentWrites });
   }
 }
 
 function openForwardDialog(message) {
   if (document.querySelector(".forward-dlg")) return;
-  const targets = forwardTargets();
+  const targets = forwardTargets().filter((t) => !message.attachment || t.type === "dm" || (t.type === "group" && t.channelType === "media"));
   const search = h("input", { class: "input", type: "search", placeholder: "Buscar conversa, grupo ou pessoa...", autocomplete: "off", "aria-label": "Buscar destino" });
   const list = h("div", { class: "forward-targets" });
   const note = h("div", { class: "form-msg forward-status", role: "status" });
-  const previewText = message.audioData ? "Mensagem de voz" : message.poll ? `Enquete · ${String(message.text || "").slice(0, 90)}` : String(message.text || "").replace(/\s+/g, " ").trim().slice(0, 110);
+  const previewText = message.attachment ? `Arquivo · ${String(message.attachment.name || "").slice(0, 90)}` : message.audioData ? "Mensagem de voz" : message.poll ? `Enquete · ${String(message.text || "").slice(0, 90)}` : String(message.text || "").replace(/\s+/g, " ").trim().slice(0, 110);
   const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
 
