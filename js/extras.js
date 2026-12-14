@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 const SHORTCUTS = [
-  ["Ctrl + K", "Buscar nas mensagens da conversa aberta"],
+  ["Ctrl + K ou Ctrl + F", "Buscar nas mensagens da conversa aberta"],
   ["Ctrl + /", "Abrir as configurações do app"],
   ["Alt + ↑ / Alt + ↓", "Conversa anterior / próxima"],
   ["Alt + B", "Buscar usuários"],
@@ -82,7 +82,7 @@ function openSettings(ctx, tab = "atalhos") {
       h("button", { class: tab === "notif" ? "on" : "", type: "button", onclick: () => { tab = "notif"; draw(); } }, "Notificações"),
       h("button", { class: tab === "visual" ? "on" : "", type: "button", onclick: () => { tab = "visual"; draw(); } }, "Aparência"));
     if (tab === "atalhos") body.replaceChildren(h("div", { class: "kbd-list" }, SHORTCUTS.map(([k, d]) => h("div", { class: "kbd-row" }, h("span", null, d), h("span", { class: "kbd-keys" }, k)))));
-    else if (tab === "visual") body.replaceChildren(h("p", null, "Cores principal e secundária dos temas claro e escuro."), h("button", { class: "btn primary", type: "button", onclick: () => { box.close(); ctx.openAppearanceDialog(); } }, "Personalizar cores"));
+    else if (tab === "visual") body.replaceChildren(h("p", null, "Cores principal e secundária dos temas claro e escuro."), h("button", { class: "btn primary", type: "button", onclick: () => { box.close(); ctx.openAppearanceDialog(); } }, "Personalizar cores"), h("p", null, "Fundo do chat, balões e tamanho da letra."), h("button", { class: "btn primary", type: "button", onclick: () => { box.close(); ctx.openChatStyleDialog(); } }, "Fundo e balões"));
     else body.replaceChildren(h("p", null, "Avisos de mensagens novas e silenciar conversas."), h("button", { class: "btn primary", type: "button", onclick: () => { box.close(); ctx.openNotifyDialog(); } }, "Gerenciar notificações"));
   };
   draw();
@@ -102,7 +102,7 @@ function bindShortcuts(ctx) {
   const { S } = ctx;
   document.addEventListener("keydown", (e) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && !e.altKey && !e.shiftKey && e.code === "KeyK") { e.preventDefault(); return openSearch(ctx); }
+    if (mod && !e.altKey && !e.shiftKey && (e.code === "KeyK" || e.code === "KeyF")) { e.preventDefault(); return openSearch(ctx); }
     if (mod && !e.altKey && !e.shiftKey && e.code === "Slash") { e.preventDefault(); return openSettings(ctx); }
     if (!e.altKey || mod || e.shiftKey || document.querySelector(".overlay")) return;
     const click = (id) => { const b = $(id); if (b && !b.disabled) b.click(); };
@@ -142,6 +142,7 @@ function bindGlobalLimits(ctx) {
 export function initExtras(ctx) {
   bindGlobalLimits(ctx);
   bindShortcuts(ctx);
+  $("msgSearchBtn").addEventListener("click", () => openSearch(ctx));
   const btn = h("button", { id: "settingsBtn", type: "button", onclick: () => { $("menuPop").hidden = true; openSettings(ctx); } }, iconEl("settings"), "Configurações");
   $("appearanceBtn").before(btn);
 }

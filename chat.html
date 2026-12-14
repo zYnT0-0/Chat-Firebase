@@ -24,10 +24,11 @@
         <div class="menu-pop" id="menuPop" hidden>
           <a href="profile.html"><span data-icon="user"></span>Meu perfil</a>
           <a href="admin.html" id="adminLink" hidden><span data-icon="shield"></span>Painel admin</a>
-          <button id="themeBtn"><span data-icon="sun"></span>Alternar tema</button>
+          <button id="themeBtn" hidden><span data-icon="sun"></span>Alternar tema</button>
           <button id="statusBtn"><span data-icon="user"></span>Status: <b id="statusLabel">Online</b></button>
-          <button id="notifyBtn"><span data-icon="bell"></span>Notificações</button>
-          <button id="appearanceBtn"><span data-icon="palette"></span>Personalizar cores</button>
+          <button id="notifyBtn" hidden><span data-icon="bell"></span>Notificações</button>
+          <button id="chatStyleBtn" hidden><span data-icon="palette"></span>Fundo e balões</button>
+          <button id="appearanceBtn"><span data-icon="palette"></span>Aparência</button>
           <div class="sep"></div>
           <button class="danger" id="logoutBtn"><span data-icon="logout"></span>Sair</button>
         </div>
@@ -43,6 +44,7 @@
   <div class="scrim" id="scrim"></div>
 
   <main class="main">
+    <div class="g-banner info" id="gBanner" hidden></div>
     <header class="topbar">
       <button class="btn icon ghost only-mobile" id="drawerBtn" aria-label="Abrir menu" data-icon="menu"></button>
       <div id="roomAvatar"></div>
@@ -50,6 +52,7 @@
         <h2 id="roomTitle">Chat global</h2>
         <div class="subtitle" id="roomSub"></div>
       </div>
+      <button class="btn icon ghost" id="msgSearchBtn" type="button" aria-label="Buscar mensagens" title="Buscar mensagens" data-icon="search"></button>
       <button class="btn icon ghost" id="muteBtn" type="button" aria-label="Silenciar conversa" title="Silenciar conversa" data-icon="bell"></button>
       <button class="btn icon ghost" id="groupSettingsBtn" type="button" aria-label="Configurações do grupo" title="Configurações do grupo" data-icon="settings" hidden></button>
       <span class="conn" id="conn"><i></i><span>Conectando...</span></span>

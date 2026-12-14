@@ -38,6 +38,11 @@
         <label for="password2">Confirmar senha</label>
         <input class="input" id="password2" type="password" autocomplete="new-password" />
       </div>
+      <div class="field" id="codeField" hidden>
+        <label for="code">Código de convite</label>
+        <input class="input" id="code" autocomplete="off" autocapitalize="none" spellcheck="false" />
+        <span class="hint">Peça o código a um administrador.</span>
+      </div>
       <div class="form-msg" id="msg" role="alert"></div>
       <button class="btn primary" id="btn" style="width:100%">Criar conta</button>
     </form>
@@ -46,7 +51,7 @@
 </main>
 
 <script type="module">
-import { auth, db, ref, set, serverTimestamp, createUserWithEmailAndPassword, deleteUser, emailFor, authError, USERNAME_RE } from "./js/firebase.js";
+import { auth, db, ref, set, get, serverTimestamp, createUserWithEmailAndPassword, deleteUser, emailFor, authError, USERNAME_RE } from "./js/firebase.js";
 import { hydrateIcons, themeFab, iconEl } from "./js/ui.js";
 
 const $ = (id) => document.getElementById(id);
@@ -55,6 +60,13 @@ hydrateIcons(); themeFab();
 const msg = $("msg");
 const say = (t, ok = false) => { msg.textContent = t; msg.classList.toggle("ok", ok); };
 let busy = false;
+let signup = { mode: "open" };
+const sha256 = async (t) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+get(ref(db, "config/signup")).then((s) => {
+  signup = s.val() || { mode: "open" };
+  if (signup.mode === "closed") { say("Os cadastros estão fechados no momento."); $("btn").disabled = true; }
+  if (signup.mode === "code") $("codeField").hidden = false;
+}).catch(() => {});
 
 $("pwToggle").addEventListener("click", () => {
   const p = $("password"), show = p.type === "password";
@@ -71,6 +83,14 @@ $("form").addEventListener("submit", async (ev) => {
   if (pw.length < 6) return say("A senha precisa ter pelo menos 6 caracteres.");
   if (pw !== $("password2").value) return say("As senhas não conferem.");
 
+  if (signup.mode === "closed") return say("Os cadastros estão fechados no momento.");
+  let signupHash = null;
+  if (signup.mode === "code") {
+    const code = $("code").value.trim().toLowerCase();
+    if (!code) return say("Digite o código de convite.");
+    signupHash = await sha256(code);
+    if (signupHash !== signup.codeHash) return say("Código de convite inválido.");
+  }
   busy = true; $("btn").disabled = true; say("");
   let cred;
   try {
@@ -81,7 +101,7 @@ $("form").addEventListener("submit", async (ev) => {
   }
   try {
     const uid = cred.user.uid;
-    await set(ref(db, "users/" + uid), { username, createdAt: serverTimestamp() });
+    await set(ref(db, "users/" + uid), signupHash ? { username, createdAt: serverTimestamp(), signupHash } : { username, createdAt: serverTimestamp() });
     await set(ref(db, "usernames/" + username), uid);
     say("Conta criada! Entrando...", true);
     location.replace("chat.html");

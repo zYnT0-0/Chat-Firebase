@@ -23,7 +23,12 @@ const S = {
   uid: user.uid,
   name: profile.username,
   isAdmin: false,
-  muted: !!profile.isBlocked,
+  muted: !!profile.isBlocked || (Number(profile.mutedUntil) || 0) > Date.now(),
+  blockedFlag: !!profile.isBlocked,
+  mutedUntil: Number(profile.mutedUntil) || 0,
+  restr: profile.restrictions || {},
+  hidden: {},          // uid -> true (perfil escondido pelo admin)
+  wordRe: null, wordReG: null,
   connected: false,
   byName: {},          // username -> uid
   names: {},           // uid -> username
@@ -55,6 +60,8 @@ const S = {
 
 S.mode = "online"; S.idle = false; S.lastActive = Date.now();
 try { const m = localStorage.getItem("chat_mode_" + user.uid); if (["online", "away", "dnd", "invisible"].includes(m)) S.mode = m; } catch (e) { /* ignora */ }
+S.ignored = {};
+const isHidden = (u) => !!(S.blocks[u] || S.ignored[u]);
 const MODES = {
   online: ["Online", "Todos veem que você está online"],
   away: ["Ausente", "Aparece com a bolinha amarela"],
@@ -96,6 +103,7 @@ const LOG_TEXT = {
   promote: (l) => `promoveu ${l.targetName || "alguém"} a administrador`,
   demote: (l) => `removeu ${l.targetName || "alguém"} dos administradores`,
   slowmode: (l) => `alterou o modo lento: ${l.detail || ""}`,
+  transfer: (l) => `passou a posse do grupo para ${l.targetName || "alguém"}`,
   invite: (l) => `criou um link de convite (${l.detail || ""})`,
   invite_off: () => "desativou o link de convite",
   delete_message: (l) => `apagou uma mensagem de ${l.targetName || "alguém"}: "${l.detail || ""}"`,
@@ -129,13 +137,13 @@ function startUnread(u) {
     const prevMax = u.maxId;
     if (arr.length) u.maxId = arr[arr.length - 1].id;
     if (prevMax !== undefined) {
-      const fresh = arr.filter((m) => m.id > prevMax && m.userId !== S.uid && !S.blocks[m.userId]);
+      const fresh = arr.filter((m) => m.id > prevMax && m.userId !== S.uid && !isHidden(m.userId));
       if (fresh.length) notifyIncoming(k, u.room, fresh);
     }
     const before = u.count + "|" + u.last;
     if (roomKey(S.room) === k) { u.count = 0; u.last = null; }
     else {
-      const inc = arr.filter((m) => m.userId !== S.uid && !S.blocks[m.userId]);
+      const inc = arr.filter((m) => m.userId !== S.uid && !isHidden(m.userId));
       u.count = inc.length;
       u.last = inc.length ? previewOf(inc[inc.length - 1]) : null;
     }
@@ -418,7 +426,7 @@ function userMatchScore(name, queryText) {
 }
 function searchUserResults(queryText) {
   return Object.entries(S.byName)
-    .filter(([, uid]) => uid !== S.uid)
+    .filter(([, uid]) => uid !== S.uid && (!S.hidden[uid] || S.isAdmin))
     .map(([name, uid]) => ({ name, uid, score: userMatchScore(name, queryText) }))
     .filter((x) => x.score !== null)
     .sort((a, b) => a.score - b.score || Number(isOnline(b.uid)) - Number(isOnline(a.uid)) || a.name.localeCompare(b.name))
@@ -497,6 +505,8 @@ function renderSide() {
 
 /* =====================  Amizades  ===================== */
 async function sendRequest(uid) {
+  if (S.restr.friendRequests) return toast("Um administrador bloqueou seus pedidos de amizade.", "err");
+  if (S.hidden[uid] && !S.isAdmin) return toast("Esse usuário não pode receber pedidos.", "err");
   try {
     await set(ref(db, `friendRequests/${uid}/${S.uid}`), { from: S.uid, at: serverTimestamp() });
     S.sent.add(uid);
@@ -521,6 +531,7 @@ async function declineRequest(from) {
 
 /* =====================  Grupos  ===================== */
 function createGroupDialog() {
+  if (S.restr.createGroups) return toast("Um administrador bloqueou você de criar grupos.", "err");
   let photo = null;
   const nameInput = h("input", { class: "input", maxlength: "32", placeholder: "Nome do grupo", autocomplete: "off" });
   const fileInput = h("input", { type: "file", accept: "image/*", hidden: true });
@@ -740,6 +751,53 @@ function openGroupSettings(groupId) {
   refreshAddSelect(); drawMembers(); document.body.append(overlay); nameInput.focus();
 }
 
+function openGroupInfo(groupId) {
+  const g = S.groups[groupId];
+  if (!g) return;
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
+  const isOwner = g.createdBy === S.uid;
+  const ids = Object.keys(g.members || {});
+  const others = ids.filter((u) => u !== S.uid);
+  const rows = ids.sort((a, b) => (a === g.createdBy ? -1 : b === g.createdBy ? 1 : (S.names[a] || "").localeCompare(S.names[b] || ""))).map((uid) =>
+    h("div", { class: "group-member" }, av(uid, S.names[uid] || "Usuário", { size: "sm", online: dotOf(uid) }),
+      h("div", { class: "meta" }, h("div", { class: "name" }, S.names[uid] || "Usuário"),
+        h("div", { class: "role" }, uid === g.createdBy ? "Dono" : g.admins && g.admins[uid] ? "Administrador" : "Membro"))));
+  const sel = h("select", { class: "input" }, ...others.map((u) => h("option", { value: u }, S.names[u] || "Usuário")));
+  const msg = h("div", { class: "form-msg", role: "alert" });
+  const leave = async () => {
+    if (isOwner) return (msg.textContent = others.length ? "Passe a posse para outro membro antes de sair." : "Você é o único membro, então não pode sair.");
+    if (!(await confirmDialog({ title: `Sair de "${g.name}"?`, text: "Você perde o acesso às mensagens. Para voltar, precisa de um convite.", ok: "Sair", danger: true }))) return;
+    const upd = { [`groups/${groupId}/members/${S.uid}`]: null, [`userGroups/${S.uid}/${groupId}`]: null };
+    if (g.admins && g.admins[S.uid]) upd[`groups/${groupId}/admins/${S.uid}`] = null;
+    try {
+      await update(ref(db), upd);
+      close(); openRoom({ type: "global", id: "global", title: "Chat global" }); toast("Você saiu do grupo.", "ok");
+    } catch (e) { console.error(e); msg.textContent = "Não foi possível sair. Publique as regras novas."; }
+  };
+  const transfer = async () => {
+    const to = sel.value;
+    if (!to) return;
+    if (!(await confirmDialog({ title: `Passar a posse para ${S.names[to] || "este membro"}?`, text: "Ele vira o dono do grupo e administrador. Você continua como administrador.", ok: "Passar posse" }))) return;
+    const upd = { [`groups/${groupId}/createdBy`]: to, [`groups/${groupId}/admins/${to}`]: true };
+    addLog(upd, groupId, "transfer", { target: to, targetName: S.names[to] || "Usuário" });
+    try { await update(ref(db), upd); close(); toast("Posse transferida.", "ok"); }
+    catch (e) { console.error(e); msg.textContent = "Não foi possível transferir. Publique as regras novas."; }
+  };
+  const ov = h("div", { class: "overlay", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal group-modal", role: "dialog", "aria-modal": "true" },
+      h("h3", null, g.name || "Grupo"),
+      h("div", { class: "sec-title" }, `Membros (${ids.length})`), h("div", { class: "group-members" }, rows),
+      isOwner && others.length ? h("div", { class: "field" }, h("label", null, "Passar a posse do grupo para"), h("div", { class: "group-add-row" }, sel, h("button", { class: "btn sm", type: "button", onclick: transfer }, "Passar posse"))) : null,
+      msg,
+      h("div", { class: "btns" },
+        isGroupAdmin(groupId) ? h("button", { class: "btn", type: "button", onclick: () => { close(); openGroupSettings(groupId); } }, "Configurações") : null,
+        h("button", { class: "btn danger", type: "button", onclick: leave }, "Sair do grupo"),
+        h("button", { class: "btn", type: "button", onclick: close }, "Fechar"))));
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(ov);
+}
+
 function watchUserGroups() {
   onValue(ref(db, `userGroups/${S.uid}`), (snap) => {
     const ids = snap.val() || {};
@@ -790,6 +848,7 @@ function openRoom(room) {
   closeDrawer(); hideEmoji();
   renderHeader(); renderSide(); renderComposer(); slowTick();
   subscribeMessages(); subscribeTyping();
+  restoreDraft();
   $("input").focus({ preventScroll: true });
 }
 
@@ -804,9 +863,9 @@ function subscribeMessages() {
     snap.forEach((c) => { arr.push({ id: c.key, ...c.val() }); });
     const lastPrev = S.msgs && S.msgs.length ? S.msgs[S.msgs.length - 1].id : null;
     S.msgs = arr; S.error = false;
-    if (lastPrev) for (const m of arr) if (m.id > lastPrev && m.userId !== S.uid && !S.blocks[m.userId] && mentionsMe(m.text) && !isMutedKey(roomKey(room))) toast(`${m.username} mencionou você`, "info");
+    if (lastPrev) for (const m of arr) if (m.id > lastPrev && m.userId !== S.uid && !isHidden(m.userId) && mentionsMe(m.text) && !isMutedKey(roomKey(room))) toast(`${m.username} mencionou você`, "info");
     renderMessages();
-    markRead();
+    markRead(); markSeen();
   }, (err) => {
     console.error(err);
     if (S.room !== room) return;
@@ -999,7 +1058,7 @@ function msgEl(m, grouped) {
       voicePlayerFor(m));
   } else {
     const md = h("div", { class: "md" });
-    md.innerHTML = renderMarkdown(m.text);
+    md.innerHTML = renderMarkdown(maskWords(m.text));
     decorateMentions(md);
     body = h("div", null, md, m.editedAt ? h("span", { class: "edited" }, "(editado)") : null);
   }
@@ -1072,7 +1131,7 @@ function renderMessages() {
   const wasNear = nearBottom();
   const prevH = el.scrollHeight, prevTop = el.scrollTop;
   const nodes = [];
-  const list = (S.msgs || []).filter((m) => !S.blocks[m.userId]);
+  const list = (S.msgs || []).filter((m) => !S.blocks[m.userId] && !(S.ignored[m.userId] && S.room.type !== "dm"));
 
   if (S.msgs === null) {
     [55, 35, 70, 45].forEach((w, i) => nodes.push(h("div", { class: "skeleton sk" + (i % 2 ? " own" : ""), style: `width:${w}%` })));
@@ -1092,6 +1151,7 @@ function renderMessages() {
     }
   }
   el.replaceChildren(...nodes);
+  drawSeen();
 
   if (S.msgs === null) return;
   const last = list[list.length - 1];
@@ -1136,6 +1196,168 @@ async function deleteMsg(m) {
   } catch (e) { console.error(e); toast(errText(e), "err"); }
 }
 
+/* =====================  Regras do admin: links, palavras, aviso  ===================== */
+const LINK_RE = /(https?:\/\/|www\.|[a-z0-9-]\.(com|net|org|br|io|gg|me|co|xyz|app|ly|tv|link|info|dev|site|online)(?![a-z0-9]))/i;
+const escRe = (c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const plain = (w) => w.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function buildWords(list) {
+  const ws = list.map(plain).filter((w) => w.length >= 2);
+  if (!ws.length) { S.wordRe = S.wordReG = null; return; }
+  const body = ws.map((w) => [...w].map(escRe).join("[\\u0300-\\u036f]*") + "[\\u0300-\\u036f]*").join("|");
+  const src = `(?<![a-z0-9])(?:${body})(?![a-z0-9])`;
+  S.wordRe = new RegExp(src, "i"); S.wordReG = new RegExp(src, "gi");
+}
+const hasBanned = (t) => !!(S.wordRe && S.wordRe.test(String(t || "").normalize("NFD")));
+const maskWords = (t) => (S.wordReG ? String(t || "").normalize("NFD").replace(S.wordReG, (m) => "•".repeat(plain(m).length)) : t);
+function blockedText(t) {
+  if (S.restr.links && LINK_RE.test(t)) return "Um administrador não permite que você envie links.";
+  if (!S.isAdmin && hasBanned(t)) return "Sua mensagem tem palavras não permitidas.";
+  return "";
+}
+onValue(ref(db, "config/words"), (s) => { buildWords(Object.values(s.val() || {})); renderMessages(); }, () => {});
+onValue(ref(db, "users"), (s) => {
+  const v = s.val() || {}; S.hidden = {};
+  for (const [u, x] of Object.entries(v)) if (x && x.hidden === true) S.hidden[u] = true;
+  renderSide(); renderComposer();
+}, () => {});
+onValue(ref(db, "config/banner"), (s) => {
+  const v = s.val(), bar = $("gBanner");
+  let dismissed = null; try { dismissed = localStorage.getItem("chat_banner_dismissed"); } catch (e) { /* ignora */ }
+  if (!v || !v.text || String(v.at) === dismissed) { bar.hidden = true; bar.replaceChildren(); return; }
+  bar.className = "g-banner " + (v.level === "warn" ? "warn" : "info");
+  bar.replaceChildren(h("span", null, v.text),
+    h("button", { class: "btn icon sm ghost", type: "button", "aria-label": "Dispensar aviso", onclick: () => { try { localStorage.setItem("chat_banner_dismissed", String(v.at)); } catch (e) { /* ignora */ } bar.hidden = true; } }, iconEl("x")));
+  bar.hidden = false;
+}, () => {});
+
+/* =====================  Silenciar pessoa só para mim  ===================== */
+async function toggleIgnore(uid, name) {
+  try {
+    const r = ref(db, `settings/${S.uid}/ignored/${uid}`);
+    if (S.ignored[uid]) { await remove(r); toast(`${name} reativado.`, "ok"); }
+    else { await set(r, true); toast(`${name} silenciado só para você. As mensagens dele somem dos grupos e do chat global.`, "ok", 6000); }
+  } catch (e) { console.error(e); toast(errText(e), "err"); }
+}
+onValue(ref(db, `settings/${S.uid}/ignored`), (s) => { S.ignored = s.val() || {}; renderSide(); renderMessages(); drawProfile(); }, () => {});
+
+/* =====================  Rascunho por conversa  ===================== */
+const draftKey = (k) => `chat_draft_${S.uid}_${k}`;
+function saveDraft(text, k = roomKey(S.room)) {
+  try { if (text && text.trim()) localStorage.setItem(draftKey(k), text); else localStorage.removeItem(draftKey(k)); } catch (e) { /* ignora */ }
+}
+function restoreDraft() {
+  let t = "";
+  try { t = localStorage.getItem(draftKey(roomKey(S.room))) || ""; } catch (e) { /* ignora */ }
+  $("input").value = t; autosize();
+}
+
+/* =====================  Fundo, balões e fonte  ===================== */
+const BACKGROUNDS = [
+  ["none", "Padrão"], ["dots", "Pontos"], ["grid", "Grade"], ["aurora", "Aurora"], ["ocean", "Oceano"], ["forest", "Floresta"],
+  ["sunset", "Pôr do sol"], ["rose", "Rosa"], ["violet", "Roxo"], ["graphite", "Grafite"], ["night", "Noite"], ["amoled", "Preto"], ["custom", "Cor"],
+];
+const CS_DEFAULT = { bg: "none", bgColor: "#2b2d31", density: "comfortable", font: "md" };
+let CS = { ...CS_DEFAULT };
+try { CS = { ...CS_DEFAULT, ...JSON.parse(localStorage.getItem("chat_style_" + S.uid) || "{}") }; } catch (e) { /* ignora */ }
+function applyChatStyle(c = CS) {
+  const root = document.documentElement;
+  root.dataset.bg = c.bg; root.dataset.density = c.density; root.dataset.font = c.font;
+  root.style.setProperty("--custom-bg", /^#[0-9a-fA-F]{6}$/.test(c.bgColor) ? c.bgColor : CS_DEFAULT.bgColor);
+}
+function copyCS(v) {
+  const o = { ...CS_DEFAULT };
+  if (v && BACKGROUNDS.some(([k]) => k === v.bg)) o.bg = v.bg;
+  if (v && /^#[0-9a-fA-F]{6}$/.test(v.bgColor)) o.bgColor = v.bgColor;
+  if (v && (v.density === "compact" || v.density === "comfortable")) o.density = v.density;
+  if (v && ["sm", "md", "lg"].includes(v.font)) o.font = v.font;
+  return o;
+}
+applyChatStyle();
+onValue(ref(db, `settings/${S.uid}/chatStyle`), (s) => {
+  CS = copyCS(s.val() || CS_DEFAULT); applyChatStyle();
+  try { localStorage.setItem("chat_style_" + S.uid, JSON.stringify(CS)); } catch (e) { /* ignora */ }
+}, () => {});
+function openChatStyleDialog(host) {
+  if (!host && document.querySelector(".cs-dlg")) return;
+  const draft = { ...CS };
+  const close = () => { applyChatStyle(CS); ov.remove(); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  const bgBox = h("div", { class: "bg-grid" });
+  const colorIn = h("input", { type: "color", value: draft.bgColor });
+  const seg = (items, key) => {
+    const box = h("div", { class: "seg" });
+    const draw = () => box.replaceChildren(...items.map(([v, l]) => h("button", { type: "button", class: draft[key] === v ? "on" : "", onclick: () => { draft[key] = v; applyChatStyle(draft); draw(); } }, l)));
+    draw(); return box;
+  };
+  const drawBg = () => bgBox.replaceChildren(...BACKGROUNDS.map(([k, l]) => h("button", { type: "button", class: "bg-opt" + (draft.bg === k ? " on" : ""), "data-bg": k, onclick: () => { draft.bg = k; applyChatStyle(draft); drawBg(); } },
+    h("span", { class: "bg-sw", "data-bg": k, style: k === "custom" ? `--custom-bg:${draft.bgColor}` : "" }), l)));
+  colorIn.addEventListener("input", () => { draft.bgColor = colorIn.value; draft.bg = "custom"; applyChatStyle(draft); drawBg(); });
+  drawBg();
+  const msg = h("div", { class: "form-msg", role: "status" });
+  const save = h("button", { class: "btn primary", type: "button" }, "Salvar");
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try { await set(ref(db, `settings/${S.uid}/chatStyle`), draft); CS = { ...draft }; document.removeEventListener("keydown", onKey, true); ov.remove(); toast("Aparência salva.", "ok"); }
+    catch (e) { console.error(e); msg.textContent = "Não foi possível salvar. Publique as regras novas."; save.disabled = false; }
+  });
+  let ov = h("div", { class: "overlay cs-dlg", onclick: (e) => { if (e.target === ov) close(); } },
+    h("div", { class: "modal appearance-modal", role: "dialog", "aria-modal": "true" },
+      h("h3", null, "Fundo e balões"),
+      h("div", { class: "preset-title" }, "Fundo do chat"), bgBox,
+      h("label", { class: "color-field" }, h("span", null, "Cor própria do fundo"), colorIn),
+      h("div", { class: "preset-title" }, "Balões"), seg([["comfortable", "Confortável"], ["compact", "Compacto"]], "density"),
+      h("div", { class: "preset-title" }, "Tamanho da letra"), seg([["sm", "Pequena"], ["md", "Normal"], ["lg", "Grande"]], "font"),
+      msg, h("div", { class: "btns", style: "margin-top:14px" }, h("button", { class: "btn", type: "button", onclick: close }, "Cancelar"), save)));
+  if (host) { host.replaceChildren(...ov.firstChild.childNodes); ov = host; }
+  else { document.addEventListener("keydown", onKey, true); document.body.append(ov); }
+}
+
+// uma única janela "Aparência": cores/temas prontos + fundo e balões (+ tema claro/escuro)
+function openAppearanceHub(tab = "cores") {
+  if (document.querySelector(".hub-dlg")) return;
+  const panel = h("div"), tabs = h("div", { class: "tabs" });
+  const hubClose = () => { applyThemeColors(S.appearance); applyChatStyle(CS); ov.remove(); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); hubClose(); } };
+  panel.remove = hubClose;
+  const draw = () => {
+    tabs.replaceChildren(
+      h("button", { class: tab === "cores" ? "on" : "", type: "button", onclick: () => { tab = "cores"; draw(); } }, "Cores e temas"),
+      h("button", { class: tab === "fundo" ? "on" : "", type: "button", onclick: () => { tab = "fundo"; draw(); } }, "Fundo e balões"));
+    applyThemeColors(S.appearance); applyChatStyle(CS);
+    if (tab === "cores") openAppearanceDialog(panel); else openChatStyleDialog(panel);
+  };
+  const ov = h("div", { class: "overlay hub-dlg", onclick: (e) => { if (e.target === ov) hubClose(); } },
+    h("div", { class: "modal appearance-modal", role: "dialog", "aria-modal": "true" },
+      h("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px" },
+        h("h3", { style: "margin:0" }, "Aparência"),
+        h("button", { class: "btn sm", type: "button", onclick: () => { toggleTheme(); draw(); } }, "Claro / escuro")),
+      tabs, panel));
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(ov);
+  draw();
+}
+$("chatStyleBtn").addEventListener("click", () => { menuPop.hidden = true; openAppearanceHub("fundo"); });
+
+/* =====================  Visto (só em conversas privadas)  ===================== */
+S.peerSeen = 0; S.seenSent = {};
+function markSeen() {
+  if (S.room.type !== "dm" || document.visibilityState !== "visible" || !S.msgs || !S.msgs.length) return;
+  const last = [...S.msgs].reverse().find((m) => m.userId !== S.uid);
+  if (!last || S.seenSent[S.room.id] === last.id) return;
+  S.seenSent[S.room.id] = last.id;
+  set(ref(db, `privateMessages/${S.room.id}/seen/${S.uid}`), serverTimestamp()).catch(() => { delete S.seenSent[S.room.id]; });
+}
+function drawSeen() {
+  document.querySelectorAll(".seen-mark").forEach((n) => n.remove());
+  if (S.room.type !== "dm" || !S.msgs || !S.msgs.length) return;
+  const last = S.msgs[S.msgs.length - 1];
+  if (last.userId !== S.uid) return;
+  const col = $("messages").querySelector(`[data-id="${CSS.escape(last.id)}"] .col`);
+  if (!col) return;
+  const seen = typeof last.timestamp === "number" && S.peerSeen >= last.timestamp;
+  col.append(h("div", { class: "seen-mark" + (seen ? " on" : "") }, seen ? "✓✓ Visto às " + timeHM(S.peerSeen) : "✓ Enviado"));
+}
+
 /* =====================  Mensagens fixadas e enquetes  ===================== */
 S.pins = {}; S.votes = {};
 const pollEls = new Map();
@@ -1147,8 +1369,11 @@ function subscribeRoomExtras() {
   const r = S.room, k = roomKey(r);
   if (k === exKey) return;
   exKey = k; exUnsubs.forEach((f) => f()); exUnsubs = [];
-  S.pins = {}; S.votes = {}; pollEls.clear(); drawPins();
-  if (r.type === "dm") return;
+  S.pins = {}; S.votes = {}; S.peerSeen = 0; pollEls.clear(); drawPins();
+  if (r.type === "dm") {
+    exUnsubs.push(onValue(ref(db, `privateMessages/${r.id}/seen/${r.uid}`), (s) => { if (roomKey(S.room) !== k) return; S.peerSeen = Number(s.val()) || 0; drawSeen(); }, () => {}));
+    return;
+  }
   exUnsubs.push(onValue(ref(db, pinPath()), (s) => { if (roomKey(S.room) !== k) return; S.pins = s.val() || {}; drawPins(); renderMessages(); }, () => {}));
   exUnsubs.push(onValue(ref(db, votePath()), (s) => { if (roomKey(S.room) !== k) return; S.votes = s.val() || {}; refreshPolls(); }, () => {}));
 }
@@ -1171,10 +1396,10 @@ function drawPins() {
   bar.hidden = !list.length;
   if (!list.length) return bar.replaceChildren();
   const top = list[0];
-  bar.replaceChildren(iconEl("pin"),
+  bar.replaceChildren(...[iconEl("pin"),
     h("button", { class: "pin-main", type: "button", onclick: () => jumpTo(top.id) }, h("b", null, "Fixada · " + top.username), h("span", null, top.text)),
     list.length > 1 ? h("button", { class: "btn sm ghost", type: "button", onclick: openPinList }, "Ver todas (" + list.length + ")") : null,
-    canPin() ? h("button", { class: "btn icon sm ghost", type: "button", title: "Desafixar", "aria-label": "Desafixar", onclick: () => unpin(top.id) }, iconEl("x")) : null);
+    canPin() ? h("button", { class: "btn icon sm ghost", type: "button", title: "Desafixar", "aria-label": "Desafixar", onclick: () => unpin(top.id) }, iconEl("x")) : null].filter(Boolean));
 }
 function openPinList() {
   const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
@@ -1225,6 +1450,8 @@ async function closePoll(m) {
   try { await set(ref(db, `${msgBase()}/${m.id}/poll/closed`), true); } catch (e) { console.error(e); toast(errText(e), "err"); }
 }
 async function sendPoll(q, options) {
+  const why = blockedText([q, ...options].join(" "));
+  if (why) { toast(why, "err"); return false; }
   if (slowBlocked()) return false;
   const base = msgBase(), data = { userId: S.uid, username: S.name, text: q, timestamp: serverTimestamp(), poll: { options } };
   try {
@@ -1264,6 +1491,7 @@ $("pollBtn").addEventListener("click", openPollDialog);
 /* =====================  Perfil (modal) e relações  ===================== */
 let pm = null;
 function openProfile(uid) {
+  if (S.hidden[uid] && uid !== S.uid && !S.isAdmin) return toast("Esse perfil não está disponível.", "info");
   closeProfile(); watchProfile(uid);
   const ov = h("div", { class: "overlay", onclick: (e) => { if (e.target === ov) closeProfile(); } });
   pm = { uid, ov };
@@ -1288,6 +1516,7 @@ function drawProfile() {
       btns.push(b("Desfazer amizade", () => unfriend(uid, name), "danger"));
     } else if (S.sent.has(uid)) btns.push(h("button", { class: "btn", disabled: true }, "Solicitação enviada"));
     else btns.push(b("Adicionar amigo", () => sendRequest(uid), "primary"));
+    btns.push(b(S.ignored[uid] ? "Reativar" : "Silenciar para mim", () => toggleIgnore(uid, name)));
     btns.push(b("Bloquear", () => blockUser(uid, name), "danger"));
   }
   btns.push(b("Fechar", closeProfile));
@@ -1428,7 +1657,9 @@ function renderComposer() {
   const dmLost = S.room.type === "dm" && !S.friends[S.room.uid];
   const groupLost = S.room.type === "group" && !isGroupMember(S.room.id);
   const globalLocked = S.room.type === "global" && !S.isAdmin && !!(S.cfg && S.cfg.locked);
-  const off = S.muted || dmLost || groupLost || globalLocked;
+  const dmBlocked = S.room.type === "dm" && (!!S.restr.dms || (!!S.hidden[S.room.uid] && !S.isAdmin));
+  const groupBlocked = S.room.type === "group" && !!S.restr.groups;
+  const off = S.muted || dmLost || groupLost || globalLocked || dmBlocked || groupBlocked;
   const recording = !!voiceRecorder && voiceRecorder.state === "recording";
   const voiceLocked = voiceRequestPending || recording || !!voicePendingBlob || sendingVoice;
   $("input").disabled = off || voiceLocked;
@@ -1437,13 +1668,13 @@ function renderComposer() {
   $("emojiBtn").disabled = off || voiceLocked;
   $("pollBtn").hidden = S.room.type === "dm";
   $("pollBtn").disabled = off || voiceLocked;
-  $("voiceBtn").disabled = off || sendingVoice || voiceRequestPending || (!!voicePendingBlob && !recording);
+  $("voiceBtn").disabled = off || !!S.restr.voice || sendingVoice || voiceRequestPending || (!!voicePendingBlob && !recording);
   $("voiceCancel").disabled = sendingVoice;
   $("voiceSend").disabled = off || sendingVoice || !voicePendingBlob || slowWait;
   $("voiceBtn").classList.toggle("recording", recording);
   const b = $("banner");
   b.hidden = !off;
-  b.textContent = S.muted ? "Você foi silenciado por um administrador e não pode enviar mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : globalLocked ? "O chat global está fechado para mensagens no momento." : "";
+  b.textContent = S.muted ? (S.mutedUntil > Date.now() + S.offset && !S.blockedFlag ? `Você está silenciado até ${timeHM(S.mutedUntil)}${dayKey(S.mutedUntil) !== dayKey(Date.now()) ? " de " + dayLabel(S.mutedUntil).toLowerCase() : ""}.` : "Você foi silenciado por um administrador e não pode enviar mensagens.") : S.room.type === "dm" && S.restr.dms ? "Um administrador bloqueou você de enviar mensagens privadas." : S.room.type === "group" && S.restr.groups ? "Um administrador bloqueou você de escrever em grupos." : dmBlocked ? "Esse usuário não pode receber mensagens." : dmLost ? "Vocês não são mais amigos. Não é possível enviar mensagens." : groupLost ? "Você não participa mais deste grupo." : globalLocked ? "O chat global está fechado para mensagens no momento." : "";
   if (off && recording) cancelVoiceDraft();
 }
 
@@ -1608,10 +1839,12 @@ async function send() {
   const input = $("input");
   const text = input.value.trim();
   if (!text || sending || input.disabled) return;
+  const why = blockedText(text);
+  if (why) return toast(why, "err");
   if (slowBlocked()) return;
   sending = true;
   const base = msgBase(), isGroup = S.room.type === "group", gid = S.room.id;
-  input.value = ""; autosize(); typingOff(); S.stick = true;
+  input.value = ""; autosize(); saveDraft(""); typingOff(); S.stick = true;
   const data = { userId: S.uid, username: S.name, text, timestamp: serverTimestamp() };
   const sentReply = S.reply;
   if (sentReply) data.replyTo = { ...sentReply };
@@ -1626,7 +1859,7 @@ async function send() {
     } else await push(ref(db, base), data);
   } catch (e) {
     console.error(e);
-    input.value = text; autosize(); S.reply = sentReply; drawReplyBar();
+    input.value = text; autosize(); saveDraft(text); S.reply = sentReply; drawReplyBar();
     toast(S.muted ? "Você está silenciado." : errText(e), "err");
   } finally {
     sending = false; input.focus();
@@ -1703,7 +1936,7 @@ $("input").addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
-$("input").addEventListener("input", () => { autosize(); $("input").value.trim() ? typingOn() : typingOff(); updateMention(); });
+$("input").addEventListener("input", () => { autosize(); saveDraft($("input").value); $("input").value.trim() ? typingOn() : typingOff(); updateMention(); });
 $("input").addEventListener("click", updateMention);
 
 /* digitando... */
@@ -1757,7 +1990,7 @@ const PRESETS = [
   ["Rosa", "#ec4899", "#be185d"], ["Pôr do sol", "#f97316", "#c2410c"], ["Roxo", "#8b5cf6", "#6d28d9"],
   ["Vermelho", "#ef4444", "#b91c1c"], ["Grafite", "#64748b", "#334155"],
 ];
-function openAppearanceDialog() {
+function openAppearanceDialog(host) {
   const draft = copyAppearance(S.appearance);
   const save = h("button", { class: "btn primary", type: "button" }, "Salvar");
   const feedback = h("div", { class: "form-msg", role: "status" });
@@ -1772,9 +2005,9 @@ function openAppearanceDialog() {
   };
   const themeCard = (theme, title) => h("section", { class: "appearance-theme" },
     h("h4", null, title), colorInput(theme, "primary", "Cor principal"), colorInput(theme, "secondary", "Cor secundária"));
-  const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } },
+  let overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } },
     h("div", { class: "modal appearance-modal", role: "dialog", "aria-modal": "true" },
-      h("h3", null, "Personalizar aparência"),
+      h("h3", null, "Cores e temas prontos"),
       h("p", null, "Escolha as cores principais do chat. Cada tema salva sua própria combinação, vinculada à sua conta."),
       h("div", { class: "preset-title" }, "Temas prontos"),
       h("div", { class: "preset-grid" }, PRESETS.map(([name, p1, p2]) => h("button", { class: "preset", type: "button", onclick: () => {
@@ -1814,7 +2047,8 @@ function openAppearanceDialog() {
       save.disabled = false;
     }
   });
-  document.body.append(overlay); updatePreview();
+  if (host) { host.replaceChildren(...overlay.firstChild.childNodes); overlay = host; } else document.body.append(overlay);
+  updatePreview();
 }
 
 /* =====================  Menu, gaveta, tema  ===================== */
@@ -1826,7 +2060,7 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { menuPop.hidden = true; hideEmoji(); closeDrawer(); closeProfile(); if (!e.defaultPrevented && S.reply) { S.reply = null; drawReplyBar(); } } });
 $("themeBtn").addEventListener("click", toggleTheme);
-$("appearanceBtn").addEventListener("click", () => { menuPop.hidden = true; openAppearanceDialog(); });
+$("appearanceBtn").addEventListener("click", () => { menuPop.hidden = true; openAppearanceHub("cores"); });
 $("statusBtn").addEventListener("click", () => { menuPop.hidden = true; openStatusDialog(); });
 updateStatusLabel();
 const setAppH = () => document.documentElement.style.setProperty("--app-h", (window.visualViewport ? window.visualViewport.height : window.innerHeight) + "px");
@@ -1954,11 +2188,19 @@ onValue(ref(db, ".info/connected"), (snap) => {
 });
 
 // ban / logout forçado / silenciado
-guardSession(S.uid, profile, (p) => {
+function recalcMuted(announce) {
   const was = S.muted;
-  S.muted = !!p.isBlocked;
-  if (was !== S.muted) { renderComposer(); toast(S.muted ? "Você foi silenciado." : "Você pode voltar a escrever.", S.muted ? "err" : "ok"); }
+  S.muted = S.blockedFlag || S.mutedUntil > Date.now() + S.offset;
+  if (was !== S.muted) { renderComposer(); if (announce) toast(S.muted ? "Você foi silenciado." : "Você pode voltar a escrever.", S.muted ? "err" : "ok"); }
+}
+guardSession(S.uid, profile, (p) => {
+  S.blockedFlag = !!p.isBlocked; S.mutedUntil = Number(p.mutedUntil) || 0;
+  const rs = JSON.stringify(S.restr), nr = JSON.stringify(p.restrictions || {});
+  S.restr = p.restrictions || {};
+  recalcMuted(true);
+  if (rs !== nr) { renderComposer(); toast("Suas permissões foram alteradas por um administrador.", "info"); }
 });
+setInterval(() => recalcMuted(true), 15000);
 
 get(ref(db, `admins/${S.uid}`)).then((s) => {
   S.isAdmin = s.val() === true;
@@ -1972,18 +2214,18 @@ onValue(ref(db, `settings/${S.uid}/appearance`), (snap) => {
   applyThemeColors(S.appearance);
 });
 onValue(ref(db, ".info/serverTimeOffset"), (snap) => { S.offset = Number(snap.val()) || 0; });
-document.addEventListener("visibilitychange", markRead);
+document.addEventListener("visibilitychange", () => { markRead(); markSeen(); });
 window.addEventListener("focus", markRead);
 watchUserGroups();
 watchProfile(S.uid);
-const openPeer = () => { if (S.room.type === "dm") openProfile(S.room.uid); };
+const openPeer = () => { if (S.room.type === "dm") openProfile(S.room.uid); else if (S.room.type === "group") openGroupInfo(S.room.id); };
 $("roomAvatar").addEventListener("click", openPeer);
 $("roomTitle").addEventListener("click", openPeer);
 $("groupSettingsBtn").addEventListener("click", () => { if (S.room.type === "group") openGroupSettings(S.room.id); });
 $("me").addEventListener("click", () => openProfile(S.uid));
 
 /* início */
-renderMe(); renderHeader(); renderSide(); renderComposer(); autosize();
+renderMe(); renderHeader(); renderSide(); renderComposer(); restoreDraft();
 subscribeMessages(); subscribeTyping();
 
 /* =====================  Silenciar / notificações: ligações  ===================== */
@@ -2034,4 +2276,4 @@ async function handleJoin() {
   } catch (e) { console.error(e); toast("Não foi possível entrar no grupo.", "err"); }
 }
 handleJoin();
-initExtras({ S, openRoom, jumpTo, loadMore, slowTick, renderComposer, openNotifyDialog, openMuteDialog, openAppearanceDialog });
+initExtras({ S, openRoom, jumpTo, loadMore, slowTick, renderComposer, openNotifyDialog, openMuteDialog, openAppearanceDialog: () => openAppearanceHub("cores"), openChatStyleDialog: () => openAppearanceHub("fundo") });

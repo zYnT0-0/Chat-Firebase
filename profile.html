@@ -23,12 +23,18 @@
     <div class="profile-top" id="top"></div>
   </div>
 
-  <div class="card">
+  <div class="tabs" role="tablist" id="ptabs">
+    <button class="on" data-tab="conta" role="tab" type="button">Dados da conta</button>
+    <button data-tab="perfil" role="tab" type="button">Personalizar perfil</button>
+    <button data-tab="senha" role="tab" type="button">Senha</button>
+  </div>
+
+  <div class="card" data-pane="conta">
     <h3>Detalhes</h3>
     <dl class="kv" id="kv"></dl>
   </div>
 
-  <div class="card">
+  <div class="card" data-pane="perfil" hidden>
     <h3>Editar perfil</h3>
     <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px;flex-wrap:wrap">
       <div id="photoPrev"></div>
@@ -67,7 +73,7 @@
     <button class="btn primary" id="saveProfile">Salvar perfil</button>
   </div>
 
-  <div class="card">
+  <div class="card" data-pane="senha" hidden>
     <h3>Alterar senha</h3>
     <form id="pwForm" novalidate>
       <div class="field"><label for="cur">Senha atual</label><input class="input" id="cur" type="password" autocomplete="current-password" /></div>
@@ -89,6 +95,14 @@ import { h, hydrateIcons, avatar, hue, toggleTheme, applyThemeColors, dateTime, 
 const $ = (id) => document.getElementById(id);
 hydrateIcons();
 $("themeBtn").addEventListener("click", toggleTheme);
+function showTab(t) {
+  if (!["conta", "perfil", "senha"].includes(t)) t = "conta";
+  document.querySelectorAll("#ptabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
+  document.querySelectorAll("[data-pane]").forEach((c) => { c.hidden = c.dataset.pane !== t; });
+  try { history.replaceState(null, "", "#" + t); } catch (e) { /* ignora */ }
+}
+document.querySelectorAll("#ptabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+showTab(location.hash.slice(1));
 $("logoutBtn").addEventListener("click", () => logout());
 
 const { user, profile } = await loadSession();
